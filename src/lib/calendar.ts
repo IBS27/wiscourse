@@ -9,8 +9,16 @@
 
 import type { TodoItem } from "../../convex/todos";
 import { MEETING_KIND_LABELS, type MeetingOccurrence } from "../../convex/lib/meetings";
-import { CAMPUS_TIME_ZONE, dayKeyIn, minuteOfDayIn, zonedToUtc } from "../../convex/lib/zones";
-import { addDays, dayDiff, startOfWeek } from "./dates";
+import {
+  CAMPUS_TIME_ZONE,
+  dayKeyIn,
+  dayKeyToEpochDay,
+  epochDayToDayKey,
+  fastOffset,
+  minuteOfDayIn,
+  zonedToUtc,
+} from "../../convex/lib/zones";
+import { addDays, startOfWeek } from "./dates";
 
 /** One hour of grid, in pixels (docs/calendar.html: 48px per hour). */
 export const PX_PER_HOUR = 48;
@@ -116,13 +124,28 @@ export function eventCourseId(event: CalendarEvent): number | undefined {
 /** An event with no end is a point in time; give it the smallest block. */
 const DEFAULT_EVENT_MINUTES = 30;
 
+const CALENDAR_DAY_MS = 86_400_000;
+
+/** Single offset lookup producing both local day key and minute-of-day. */
+function dayAndMinute(ms: number, zone: string): { day: string; minute: number } {
+  const offset = fastOffset(ms, zone);
+  if (offset !== null) {
+    const localMs = ms + offset;
+    const epochDay = Math.floor(localMs / CALENDAR_DAY_MS);
+    return {
+      day: epochDayToDayKey(epochDay),
+      minute: Math.floor((localMs - epochDay * CALENDAR_DAY_MS) / 60_000),
+    };
+  }
+  return { day: dayKeyIn(ms, zone), minute: minuteOfDayIn(ms, zone) };
+}
+
 export function eventBlock(
   event: CalendarEvent,
   zone: string,
   courseLabel: (canvasId: number | undefined) => string | undefined,
 ): TimeBlock {
-  const day = dayKeyIn(event.startAt, zone);
-  const startMinute = minuteOfDayIn(event.startAt, zone);
+  const { day, minute: startMinute } = dayAndMinute(event.startAt, zone);
   const courseCanvasId = eventCourseId(event);
   const endAt = event.endAt ?? event.startAt + DEFAULT_EVENT_MINUTES * 60_000;
   // An event that runs past midnight is clipped to its starting day: the
@@ -151,8 +174,10 @@ export function meetingBlock(
   courseLabel: (canvasId: number | undefined) => string | undefined,
 ): TimeBlock {
   const code = courseLabel(occurrence.courseCanvasId);
-  const day = dayKeyIn(occurrence.startAt, zone);
-  const startMinute = minuteOfDayIn(occurrence.startAt, zone);
+  const { day, minute: startMinute } =
+    zone === CAMPUS_TIME_ZONE
+      ? { day: occurrence.day, minute: minuteOfDayIn(occurrence.startAt, zone) }
+      : dayAndMinute(occurrence.startAt, zone);
   return {
     id: `meeting:${occurrence.meetingId}:${occurrence.day}`,
     kind: "meeting",
@@ -173,8 +198,9 @@ export function meetingBlock(
 
 /** An end that leaves its day is pinned to midnight; a zero-length one grows. */
 function clipToDay(endAt: number, day: string, startMinute: number, zone: string): number {
-  if (dayKeyIn(endAt, zone) !== day) return 24 * 60;
-  return Math.max(minuteOfDayIn(endAt, zone), startMinute + 1);
+  const { day: endDay, minute: endMinute } = dayAndMinute(endAt, zone);
+  if (endDay !== day) return 24 * 60;
+  return endMinute > startMinute ? endMinute : startMinute + 1;
 }
 
 /**
@@ -272,36 +298,46 @@ function byStartThenLongest(a: TimeBlock, b: TimeBlock): number {
  * count, so the cluster divides the column evenly.
  */
 export function layoutBlocks(blocks: TimeBlock[]): LaidOutBlock[] {
-  const sorted = [...blocks].sort(byStartThenLongest);
-  // Lanes are assigned on the drawn extent, not the raw duration: two
-  // 15-minute items 15 minutes apart do not overlap in time but their
-  // 40px minimum heights do.
-  const extent = (b: TimeBlock) =>
-    b.startMinute + Math.max(b.endMinute - b.startMinute, MIN_BLOCK_MINUTES);
+  const n = blocks.length;
+  if (n === 0) return [];
+  let isSorted = true;
+  for (let i = 1; i < n; i++) {
+    if (byStartThenLongest(blocks[i - 1], blocks[i]) > 0) {
+      isSorted = false;
+      break;
+    }
+  }
+  const sorted = isSorted ? blocks : [...blocks].sort(byStartThenLongest);
   const out: LaidOutBlock[] = [];
   let cluster: LaidOutBlock[] = [];
   let laneEnds: number[] = [];
   let clusterEnd = -Infinity;
 
   const flush = () => {
-    for (const block of cluster) block.lanes = laneEnds.length;
-    out.push(...cluster);
+    const lanes = laneEnds.length;
+    for (let i = 0; i < cluster.length; i++) {
+      cluster[i].lanes = lanes;
+      out.push(cluster[i]);
+    }
     cluster = [];
     laneEnds = [];
     clusterEnd = -Infinity;
   };
 
-  for (const block of sorted) {
+  for (let i = 0; i < sorted.length; i++) {
+    const block = sorted[i];
     if (block.startMinute >= clusterEnd) flush();
+    const dur = block.endMinute - block.startMinute;
+    const ext = block.startMinute + (dur > MIN_BLOCK_MINUTES ? dur : MIN_BLOCK_MINUTES);
     let lane = freeLane(laneEnds, block.startMinute);
     if (lane === -1) {
       lane = laneEnds.length;
-      laneEnds.push(extent(block));
+      laneEnds.push(ext);
     } else {
-      laneEnds[lane] = extent(block);
+      laneEnds[lane] = ext;
     }
     cluster.push({ ...block, lane, lanes: 1 });
-    clusterEnd = Math.max(clusterEnd, extent(block));
+    if (ext > clusterEnd) clusterEnd = ext;
   }
   flush();
   return out;
@@ -402,8 +438,8 @@ export function blockGeometry(
  * strip shows (src/lib/agenda.ts `weekDays`), so the two never disagree.
  */
 export function calendarWeekDays(key: string): string[] {
-  const sunday = startOfWeek(key);
-  return Array.from({ length: 7 }, (_, i) => addDays(sunday, i));
+  const startEpoch = dayKeyToEpochDay(startOfWeek(key));
+  return Array.from({ length: 7 }, (_, i) => epochDayToDayKey(startEpoch + i));
 }
 
 /**
@@ -414,9 +450,10 @@ export function calendarWeekDays(key: string): string[] {
 export function monthDays(key: string): string[] {
   const first = `${key.slice(0, 7)}-01`;
   const start = startOfWeek(first);
-  const last = lastDayOfMonth(key);
-  const weeks = Math.ceil((dayDiff(start, last) + 1) / 7);
-  return Array.from({ length: weeks * 7 }, (_, i) => addDays(start, i));
+  const startEpoch = dayKeyToEpochDay(start);
+  const lastEpoch = dayKeyToEpochDay(lastDayOfMonth(key));
+  const weeks = Math.ceil((lastEpoch - startEpoch + 1) / 7);
+  return Array.from({ length: weeks * 7 }, (_, i) => epochDayToDayKey(startEpoch + i));
 }
 
 export function lastDayOfMonth(key: string): string {

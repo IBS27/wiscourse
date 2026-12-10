@@ -13,11 +13,13 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
 }
 
 /** The longest whole-word prefix of `text` that fits `width` with a trailing "…". */
-function fitWords(text: string, width: number, font: string): string {
+function fitWords(text: string, width: number, font: string, fontSizePx: number): string {
   if (width <= 0) return text;
+  // Fast-path: even if every char were as wide as `fontSizePx * 0.85`, text fits easily.
+  if (text.length * fontSizePx * 0.85 <= width) return text;
   const ctx = getMeasureCtx();
   if (!ctx) return text;
-  ctx.font = font;
+  if (ctx.font !== font) ctx.font = font;
   if (ctx.measureText(text).width <= width) return text;
   const words = text.split(/\s+/);
   if (words.length <= 1) return text;
@@ -36,6 +38,7 @@ function fitWords(text: string, width: number, font: string): string {
 // create 150 observers or interleave synchronous layout reads with React writes.
 interface Entry {
   text: string;
+  lastShown: string;
   apply: (value: string) => void;
 }
 
@@ -52,20 +55,35 @@ function scheduleFlush() {
     const batch = [...dirty];
     dirty.clear();
     // Phase 1: batch all DOM/style reads before any React state updates.
-    const measurements: Array<{ apply: (v: string) => void; next: string }> = [];
+    // Cache font lookup per className within the flush so 150 identical rows
+    // only invoke getComputedStyle once instead of 150 times.
+    const fontByClass = new Map<string, { font: string; sizePx: number }>();
+    const measurements: Array<{ entry: Entry; next: string }> = [];
     for (let i = 0; i < batch.length; i++) {
       const el = batch[i];
       const entry = entries.get(el);
       if (!entry) continue;
       const width = el.clientWidth;
       if (width <= 0) continue;
-      const s = getComputedStyle(el);
-      const font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-      measurements.push({ apply: entry.apply, next: fitWords(entry.text, width, font) });
+      const cls = el.className;
+      let styleInfo = fontByClass.get(cls);
+      if (styleInfo === undefined) {
+        const s = getComputedStyle(el);
+        styleInfo = {
+          font: `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`,
+          sizePx: parseFloat(s.fontSize) || 13,
+        };
+        fontByClass.set(cls, styleInfo);
+      }
+      const next = fitWords(entry.text, width, styleInfo.font, styleInfo.sizePx);
+      if (next !== entry.lastShown) {
+        entry.lastShown = next;
+        measurements.push({ entry, next });
+      }
     }
-    // Phase 2: apply state updates after layout reads finish.
+    // Phase 2: apply only changed state updates after layout reads finish.
     for (let i = 0; i < measurements.length; i++) {
-      measurements[i].apply(measurements[i].next);
+      measurements[i].entry.apply(measurements[i].next);
     }
   });
 }
@@ -111,7 +129,7 @@ export const WordTruncate = memo(function WordTruncate({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    entries.set(el, { text, apply: setShown });
+    entries.set(el, { text, lastShown: text, apply: setShown });
     dirty.add(el);
     const obs = getObserver();
     obs?.observe(el);

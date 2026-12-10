@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@/lib/convex-query";
 import { Megaphone } from "lucide-react";
@@ -44,12 +44,15 @@ function CourseAnnouncements() {
 
   const unreadCount = (rows ?? []).filter((row) => !seen.has(row.canvasId)).length;
 
-  const toggle = (id: number) => {
-    void navigate({
-      search: openId === id ? {} : { item: `announcement:${id}` },
-      replace: true,
-    });
-  };
+  const toggle = useCallback(
+    (id: number) => {
+      void navigate({
+        search: openId === id ? {} : { item: `announcement:${id}` },
+        replace: true,
+      });
+    },
+    [navigate, openId],
+  );
 
   return (
     // A reading list: the shared reading width (Tasks, Settings), so each
@@ -80,13 +83,14 @@ function CourseAnnouncements() {
             <AnnouncementRow
               key={announcement.canvasId}
               announcement={announcement}
+              body={openId === announcement.canvasId ? target?.message : undefined}
               courseId={canvasId}
               open={openId === announcement.canvasId}
               unread={!seen.has(announcement.canvasId)}
               now={now}
               autoScroll={initialOpenId === announcement.canvasId ||
                 (target?.canvasId === announcement.canvasId && !announcements?.some((row) => row.canvasId === target.canvasId))}
-              onToggle={() => toggle(announcement.canvasId)}
+              onToggle={toggle}
             />
           ))}
         </>

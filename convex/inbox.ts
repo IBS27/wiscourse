@@ -6,6 +6,7 @@ import { gradeVersion, upsertSeen } from "./seenState";
 import { DAY_MS } from "./lib/time";
 import { scoreStatisticsFields } from "./schema";
 import { activeCourseIds } from "./lib/courses";
+import { syncInboxSeenEntries } from "./lib/projections";
 
 const ANNOUNCEMENT_WINDOW_MS = 30 * DAY_MS;
 const GRADE_WINDOW_MS = 30 * DAY_MS;
@@ -42,30 +43,168 @@ export const feedItem = v.object({
 });
 export type FeedItem = Infer<typeof feedItem>;
 
-// A recent grade can belong to an old assignment. Merge both indexed paths
-// and retain source creation order so equal-time items keep their old order.
-async function activeAssignments(ctx: QueryCtx | MutationCtx, userId: string, courseIds: Set<number>, now: number, compact: boolean) {
-  const table = compact ? "assignmentSummaries" : "assignments";
-  const [recent, graded] = await Promise.all([
-    ctx.db.query(table).withIndex("by_user_createdAt", (q) =>
-      q.eq("userId", userId).gte("canvasCreatedAt", now - NEW_ASSIGNMENT_WINDOW_MS)).collect(),
-    ctx.db.query(table).withIndex("by_user_postedAt", (q) =>
-      q.eq("userId", userId).gte("submission.postedAt", now - GRADE_WINDOW_MS)).collect(),
+async function loadInboxSeen(
+  ctx: QueryCtx | MutationCtx,
+  userId: string,
+  now: number,
+): Promise<{
+  discussion: Map<number, boolean>;
+  assignment: Map<number, { seenVersion?: string }>;
+  grade: Map<number, { seenVersion?: string }>;
+  assignmentChange: Map<number, { seenVersion?: string }>;
+}> {
+  // 1-doc fast path: read compact inboxSeenState (never invalidated by file/module clicks).
+  const cached = await ctx.db
+    .query("inboxSeenState")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (cached !== null) {
+    const discussion = new Map<number, boolean>();
+    for (const k in cached.discussion) discussion.set(Number(k), true);
+    const assignment = new Map<number, { seenVersion?: string }>();
+    for (const k in cached.assignment) assignment.set(Number(k), {});
+    const grade = new Map<number, { seenVersion?: string }>();
+    for (const k in cached.grade) grade.set(Number(k), { seenVersion: cached.grade[k].seenVersion });
+    const assignmentChange = new Map<number, { seenVersion?: string }>();
+    for (const k in cached.assignmentChange) {
+      assignmentChange.set(Number(k), { seenVersion: cached.assignmentChange[k].seenVersion });
+    }
+    return { discussion, assignment, grade, assignmentChange };
+  }
+
+  // Fallback: 4 indexed kind-scoped queries (never reads file/moduleItem seen rows).
+  const cutoff = now - 35 * DAY_MS;
+  const [discRows, assignRows, gradeRows, changeRows] = await Promise.all([
+    ctx.db
+      .query("seenState")
+      .withIndex("by_user_kind_seenAt", (q) =>
+        q.eq("userId", userId).eq("kind", "discussion").gte("seenAt", cutoff),
+      )
+      .collect(),
+    ctx.db
+      .query("seenState")
+      .withIndex("by_user_kind_seenAt", (q) =>
+        q.eq("userId", userId).eq("kind", "assignment").gte("seenAt", cutoff),
+      )
+      .collect(),
+    ctx.db
+      .query("seenState")
+      .withIndex("by_user_kind_seenAt", (q) =>
+        q.eq("userId", userId).eq("kind", "grade").gte("seenAt", cutoff),
+      )
+      .collect(),
+    ctx.db
+      .query("seenState")
+      .withIndex("by_user_kind_seenAt", (q) =>
+        q.eq("userId", userId).eq("kind", "assignmentChange").gte("seenAt", cutoff),
+      )
+      .collect(),
   ]);
-  const courseOrder = new Map([...courseIds].map((id, i) => [id, i]));
-  return [...new Map([...recent, ...graded].map((row) => [row.canvasId, row])).values()]
-    .filter((row) => courseIds.has(row.courseCanvasId))
-    .sort((a, b) => courseOrder.get(a.courseCanvasId)! - courseOrder.get(b.courseCanvasId)! ||
-      sourceOrder(a) - sourceOrder(b));
+  return {
+    discussion: new Map(discRows.map((r) => [r.canvasId, true])),
+    assignment: new Map(assignRows.map((r) => [r.canvasId, { seenVersion: r.seenVersion }])),
+    grade: new Map(gradeRows.map((r) => [r.canvasId, { seenVersion: r.seenVersion }])),
+    assignmentChange: new Map(changeRows.map((r) => [r.canvasId, { seenVersion: r.seenVersion }])),
+  };
 }
 
 async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: number): Promise<FeedItem[]> {
+  // Fast path: 1 compact doc per active course + 1 inboxSeenState doc (~7 docs total).
+  const [snapshots, seenState] = await Promise.all([
+    ctx.db
+      .query("courseInboxSnapshots")
+      .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("active", true))
+      .collect(),
+    loadInboxSeen(ctx, userId, now),
+  ]);
+
+  if (snapshots.length > 0) {
+    const annCutoff = now - ANNOUNCEMENT_WINDOW_MS;
+    const gradeCutoff = now - GRADE_WINDOW_MS;
+    const newCutoff = now - NEW_ASSIGNMENT_WINDOW_MS;
+    const changeCutoff = now - 30 * DAY_MS;
+    const items: FeedItem[] = [];
+
+    for (const snap of snapshots) {
+      const courseCanvasId = snap.courseCanvasId;
+      for (const entry of snap.items) {
+        if (entry.kind === "announcement") {
+          if (entry.at < annCutoff) continue;
+          items.push({
+            key: `announcement:${entry.canvasId}`,
+            type: "announcement",
+            canvasId: entry.canvasId,
+            courseCanvasId,
+            title: entry.title,
+            subtitle: entry.subtitle,
+            at: entry.at,
+            seen: seenState.discussion.has(entry.canvasId),
+            htmlUrl: entry.htmlUrl,
+          });
+        } else if (entry.kind === "grade") {
+          if (entry.at < gradeCutoff) continue;
+          const seenAssign = seenState.assignment.get(entry.canvasId);
+          const version = gradeVersion(entry.at);
+          items.push({
+            key: `grade:${entry.canvasId}`,
+            type: "grade",
+            canvasId: entry.canvasId,
+            courseCanvasId,
+            title: entry.title,
+            subtitle: entry.grade,
+            at: entry.at,
+            seen: (seenState.grade.get(entry.canvasId) ?? seenAssign)?.seenVersion === version,
+            seenVersion: version,
+            htmlUrl: entry.htmlUrl,
+            score: entry.score,
+            grade: entry.grade,
+            pointsPossible: entry.pointsPossible,
+          });
+        } else if (entry.kind === "newAssignment") {
+          if (entry.at < newCutoff) continue;
+          items.push({
+            key: `assignment:${entry.canvasId}`,
+            type: "assignment",
+            canvasId: entry.canvasId,
+            courseCanvasId,
+            title: entry.title,
+            at: entry.at,
+            seen: seenState.assignment.has(entry.canvasId),
+            htmlUrl: entry.htmlUrl,
+            pointsPossible: entry.pointsPossible,
+          });
+        } else {
+          if (entry.at < changeCutoff) continue;
+          items.push({
+            key: `change:${entry.canvasId}:${entry.at}`,
+            type: "change",
+            canvasId: entry.canvasId,
+            courseCanvasId,
+            title: entry.title,
+            subtitle: entry.field === "dueAt" ? "Due date moved" : "Points changed",
+            at: entry.at,
+            seen: Number(seenState.assignmentChange.get(entry.canvasId)?.seenVersion ?? 0) >= entry.at,
+            seenVersion: String(entry.at),
+            htmlUrl: entry.htmlUrl,
+            change: {
+              field: entry.field,
+              before: entry.before,
+              after: entry.after,
+            },
+          });
+        }
+      }
+    }
+    return items.sort((x, y) => y.at - x.at);
+  }
+
+  // Fallback for courses not yet materialized into courseInboxSnapshots.
   const items: FeedItem[] = [];
   const compact = await compactListsEnabled(ctx);
   const discussionTable = compact ? "discussionSummaries" : "discussions";
   const assignmentTable = compact ? "assignmentSummaries" : "assignments";
 
-  const [activeIds, announcements, recentAssignments, gradedAssignments, changes, recentSeen] = await Promise.all([
+  const [activeIds, announcements, recentAssignments, gradedAssignments, changes] = await Promise.all([
     activeCourseIds(ctx, userId, compact),
     ctx.db
       .query(discussionTable)
@@ -92,28 +231,7 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
         q.eq("userId", userId).gte("changedAt", now - 30 * DAY_MS),
       )
       .collect(),
-    // Every feed item is at most 30 days old, so any matching seenState row
-    // falls within a single bounded by_user_seenAt scan (skipping all historical
-    // semesters in one indexed query).
-    ctx.db
-      .query("seenState")
-      .withIndex("by_user_seenAt", (q) =>
-        q.eq("userId", userId).gte("seenAt", now - 35 * DAY_MS),
-      )
-      .collect(),
   ]);
-  void activeAssignments;
-
-  const seenDiscussions = new Map<number, (typeof recentSeen)[number]>();
-  const seenAssignments = new Map<number, (typeof recentSeen)[number]>();
-  const seenGrades = new Map<number, (typeof recentSeen)[number]>();
-  const seenChanges = new Map<number, (typeof recentSeen)[number]>();
-  for (const row of recentSeen) {
-    if (row.kind === "discussion") seenDiscussions.set(row.canvasId, row);
-    else if (row.kind === "assignment") seenAssignments.set(row.canvasId, row);
-    else if (row.kind === "grade") seenGrades.set(row.canvasId, row);
-    else if (row.kind === "assignmentChange") seenChanges.set(row.canvasId, row);
-  }
 
   const visibleAnnouncements = announcements
     .filter((a) => a.postedAt !== undefined && activeIds.has(a.courseCanvasId))
@@ -160,14 +278,14 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
       title: a.title,
       subtitle: "sourceId" in a ? a.excerpt : announcementExcerpt(a.message),
       at: a.postedAt!,
-      seen: seenDiscussions.has(a.canvasId),
+      seen: seenState.discussion.has(a.canvasId),
       htmlUrl: a.htmlUrl,
     });
   }
 
   for (const a of assignments) {
     const postedAt = a.submission?.postedAt;
-    const seen = seenAssignments.get(a.canvasId);
+    const seen = seenState.assignment.get(a.canvasId);
     if (postedAt !== undefined && postedAt >= now - GRADE_WINDOW_MS) {
       const version = gradeVersion(postedAt);
       items.push({
@@ -178,8 +296,7 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
         title: a.name,
         subtitle: a.submission?.grade,
         at: postedAt,
-        // Existing assignment rows supply the grade history until first changed.
-        seen: (seenGrades.get(a.canvasId) ?? seen)?.seenVersion === version,
+        seen: (seenState.grade.get(a.canvasId) ?? seen)?.seenVersion === version,
         seenVersion: version,
         htmlUrl: a.htmlUrl,
         score: a.submission?.score,
@@ -187,8 +304,6 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
         pointsPossible: a.pointsPossible,
       });
     }
-    // Rows synced before we stored Canvas's created_at have no date and
-    // are never "new".
     const createdAt = a.canvasCreatedAt;
     if (createdAt !== undefined && createdAt >= now - NEW_ASSIGNMENT_WINDOW_MS) {
       items.push({
@@ -219,7 +334,7 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
         change.field === "dueAt" ? "Due date moved" : "Points changed",
       at: change.changedAt,
       seen:
-        Number(seenChanges.get(change.assignmentCanvasId)?.seenVersion ?? 0) >=
+        Number(seenState.assignmentChange.get(change.assignmentCanvasId)?.seenVersion ?? 0) >=
         change.changedAt,
       seenVersion: version,
       htmlUrl: assignment.htmlUrl,
@@ -354,11 +469,23 @@ export const markAllSeen = mutation({
         byKey.set(key, { kind, canvasId: item.canvasId, seenVersion: item.seenVersion });
       }
     }
-    await Promise.all(
-      [...byKey.values()].map((entry) =>
-        upsertSeen(ctx, userId, entry.kind, entry.canvasId, entry.seenVersion),
+    const entries = [...byKey.values()];
+    const seenAt = Date.now();
+    await Promise.all([
+      ...entries.map((entry) =>
+        upsertSeen(ctx, userId, entry.kind, entry.canvasId, entry.seenVersion, false),
       ),
-    );
+      syncInboxSeenEntries(
+        ctx,
+        userId,
+        entries.map((entry) => ({
+          kind: entry.kind,
+          canvasId: entry.canvasId,
+          seenAt,
+          seenVersion: entry.seenVersion,
+        })),
+      ),
+    ]);
     return null;
   },
 });

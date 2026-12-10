@@ -225,6 +225,7 @@ const AssignmentRow = memo(function AssignmentRow({
   return (
     <div
       role="row"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 41px" }}
       className={cn(
         grid,
         "border-b border-line py-[9px] text-[13px] transition-colors hover:bg-hover md:py-0",

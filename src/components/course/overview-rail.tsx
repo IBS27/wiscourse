@@ -6,7 +6,7 @@ import {
   Megaphone,
   Plus,
 } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
@@ -22,7 +22,7 @@ import { announcementsHref, todoHref } from "@/lib/course-routes";
 import { formatAgo } from "@/lib/dates";
 import { coverageLabel, DASH, formatPercent } from "@/lib/grades-ui";
 import { Letter, Meter } from "@/components/grades/bits";
-import { letterFor, schemeFor, summarize } from "../../../convex/lib/grades";
+import { letterFor, schemeFor } from "../../../convex/lib/grades";
 import { feedSeenKind, feedStatus, feedTitle } from "@/lib/feed";
 import type { Course } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -255,20 +255,19 @@ function StandingFact({
   canvasId: number;
   hub: CourseHub | null | undefined;
 }) {
-  const book = useQuery(api.grades.course, { courseCanvasId: canvasId });
-  const summary = useMemo(() => (book ? summarize(book) : undefined), [book]);
+  const summary = useQuery(api.grades.summary, { courseCanvasId: canvasId });
   if (hub === null || hub === undefined) return null;
 
-  const hidden = book ? book.course.hideFinalGrades === true : false;
-  const score = book ? book.course.currentScore : hub.currentScore;
-  const canvasLetter = book ? book.course.currentGrade : hub.currentGrade;
+  const hidden = summary ? summary.course.hideFinalGrades === true : false;
+  const score = summary ? summary.course.currentScore : hub.currentScore;
+  const canvasLetter = summary ? summary.course.currentGrade : hub.currentGrade;
   // Canvas's letter when it sends one; else the Grades screen's estimate.
   const letter =
     hidden || score === undefined
       ? undefined
-      : (canvasLetter ?? (book ? letterFor(score, schemeFor(book.course)) : undefined));
+      : (canvasLetter ?? (summary ? letterFor(score, schemeFor(summary.course)) : undefined));
   const estimated = canvasLetter === undefined && letter !== undefined;
-  const coverage = summary === undefined || hidden ? undefined : coverageLabel(summary);
+  const coverage = summary === undefined || summary === null || hidden ? undefined : coverageLabel(summary);
   const heavy =
     hub.heaviestGroup === undefined ? undefined : `${hub.heaviestGroup.name} are ${hub.heaviestGroup.weight}% of grade`;
   const sub = [coverage, heavy].filter(Boolean).join(" · ");

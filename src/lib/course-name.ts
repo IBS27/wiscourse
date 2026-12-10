@@ -14,16 +14,27 @@ function dashed(s: string): string {
   return s.replace(/\s*--\s*/g, " — ");
 }
 
+const parsedNameCache = new Map<string, ParsedName | null>();
+const MAX_PARSED_NAME_CACHE = 256;
+
 export function parseCourseName(name: string): ParsedName | undefined {
+  const cached = parsedNameCache.get(name);
+  if (cached !== undefined) return cached ?? undefined;
+  if (parsedNameCache.size >= MAX_PARSED_NAME_CACHE) parsedNameCache.clear();
   const m = UW_NAME.exec(name.trim());
-  if (!m) return undefined;
+  if (!m) {
+    parsedNameCache.set(name, null);
+    return undefined;
+  }
   const subject = m[1].trim().replace(/\s+and\s+/i, "/").toUpperCase();
-  return {
+  const parsed: ParsedName = {
     code: `${subject} ${m[2]}`,
     title: dashed(m[3]),
     sections: m[4]?.trim(),
     term: m[5],
   };
+  parsedNameCache.set(name, parsed);
+  return parsed;
 }
 
 // UW's Canvas often puts the full title in `courseCode` ("Career Fair

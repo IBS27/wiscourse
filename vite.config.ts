@@ -50,5 +50,38 @@ export default defineConfig(({ mode }) => {
         "@": path.resolve(import.meta.dirname, "./src"),
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          // Coalesce fragmented tiny chunks (Lucide icons, React/Router/Clerk/Convex vendors)
+          // to cut initial boot HTTP requests from ~35-51 down to ~6-8.
+          codeSplitting: {
+            groups: [
+              {
+                name: "vendor-react",
+                test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-router",
+                test: /node_modules[\\/]@tanstack[\\/]/,
+                priority: 25,
+              },
+              {
+                name: "vendor-clerk",
+                test: /node_modules[\\/]@clerk[\\/]/,
+                priority: 25,
+              },
+              {
+                name: "vendor-icons",
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                minShareCount: 2,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
   };
 });

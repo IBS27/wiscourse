@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -127,7 +127,11 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
     return filterByType(inScope, filter);
   }, [browsing, items, scope, filter]);
 
-  const hits = useMemo(() => (browsing ? [] : rankItems(pool, query, now)), [browsing, pool, query, now]);
+  const deferredQuery = useDeferredValue(query);
+  const hits = useMemo(
+    () => (browsing ? [] : rankItems(pool, deferredQuery, now)),
+    [browsing, pool, deferredQuery, now],
+  );
   const groups = useMemo(() => (browsing ? [] : groupHits(hits, scope !== undefined)), [browsing, hits, scope]);
 
   const onChange = (value: string) => {
@@ -308,6 +312,14 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
     onClose();
     void navigate({ to: internalHref(entry.item) });
   };
+
+  const activateRef = useRef(activate);
+  useEffect(() => {
+    activateRef.current = activate;
+  });
+  const onRowActivate = useCallback((entry: Entry) => {
+    activateRef.current(entry, false);
+  }, []);
 
   const move = (delta: number) => {
     if (entries.length === 0) return;
@@ -504,17 +516,23 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
                 >
                   {section.label}
                 </div>
-                {section.entries.map((entry) => (
-                  <PaletteRow
-                    key={entry.id}
-                    entry={entry}
-                    active={entry.id === current?.id}
-                    mobile={mobile}
-                    context={rowContext(entry)}
-                    onActivate={() => activate(entry, false)}
-                    onHover={() => setSelectedId(entry.id)}
-                  />
-                ))}
+                {section.entries.map((entry) => {
+                  const ctx = rowContext(entry);
+                  return (
+                    <PaletteRow
+                      key={entry.id}
+                      entry={entry}
+                      active={entry.id === current?.id}
+                      mobile={mobile}
+                      courseLabel={ctx.courseLabel}
+                      courseColor={ctx.courseColor}
+                      moduleName={ctx.moduleName}
+                      now={ctx.now}
+                      onActivate={onRowActivate}
+                      onHover={setSelectedId}
+                    />
+                  );
+                })}
               </div>
             ))
           )}

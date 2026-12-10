@@ -258,10 +258,83 @@ export async function buildList(
   const now = args.now ?? Date.now();
   const from = args.from ?? now - DEFAULT_PAST_MS;
   const to = args.to ?? now + DEFAULT_FUTURE_MS;
+
+  // Fast path: 1 compact doc per active course + local todos + active-course canvas plans.
+  const [snapshots, localTodos] = await Promise.all([
+    ctx.db
+      .query("courseTodoSnapshots")
+      .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("active", true))
+      .collect(),
+    ctx.db
+      .query("todos")
+      .withIndex("by_user_source", (q) => q.eq("userId", userId).eq("source", "local"))
+      .collect(),
+  ]);
+
+  if (snapshots.length > 0) {
+    const activeCourseIdsList = snapshots.map((s) => s.courseCanvasId);
+    const canvasTodoGroups = await Promise.all(
+      activeCourseIdsList.map((courseCanvasId) =>
+        ctx.db
+          .query("todos")
+          .withIndex("by_user_course", (q) =>
+            q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
+          )
+          .collect(),
+      ),
+    );
+    const canvasPlanMap = new Map<string, Doc<"todos">>();
+    for (const group of canvasTodoGroups) {
+      for (const row of group) {
+        if (row.source === "canvas" && row.canvasKind !== undefined && row.canvasId !== undefined) {
+          canvasPlanMap.set(`${row.canvasKind}:${row.canvasId}`, row);
+        }
+      }
+    }
+
+    const items: TodoItem[] = [];
+    for (const snap of snapshots) {
+      const courseCanvasId = snap.courseCanvasId;
+      for (const entry of snap.items) {
+        const key = `${entry.kind}:${entry.canvasId}`;
+        const todo = canvasPlanMap.get(key);
+        const inWindow = entry.dueAt !== undefined && entry.dueAt >= from && entry.dueAt <= to;
+        const hasVisiblePlan =
+          todo !== undefined && (todo.doneAt === undefined || todo.doneAt >= from);
+        if (!inWindow && !hasVisiblePlan) continue;
+        items.push({
+          key,
+          kind: entry.kind,
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          dueAt: entry.dueAt,
+          pointsPossible: entry.pointsPossible,
+          htmlUrl: entry.htmlUrl,
+          quizCanvasId: entry.quizCanvasId,
+          discussionCanvasId: entry.discussionCanvasId,
+          submission: entry.submission,
+          submittedAt: entry.submittedAt,
+          score: entry.score,
+          ...planFields(todo),
+        });
+      }
+    }
+    for (const t of localTodos) items.push(toLocalItem(t));
+
+    return items.sort((a, b) => {
+      if (a.dueAt !== b.dueAt) {
+        if (a.dueAt === undefined) return 1;
+        if (b.dueAt === undefined) return -1;
+        return a.dueAt - b.dueAt;
+      }
+      return a.title.localeCompare(b.title);
+    });
+  }
+
   const compact = preloaded?.compact ?? (await compactListsEnabled(ctx));
 
-  // The date range excludes historical work. Querying it once avoids one
-  // index seek per active course; course visibility is applied by push().
+  // Fallback for courses not yet materialized into courseTodoSnapshots.
   const dueWindow = (q: { eq(f: "userId", v: string): { gte(f: "dueAt", v: number): { lte(f: "dueAt", v: number): IndexRange } } }) =>
     q.eq("userId", userId).gte("dueAt", from).lte("dueAt", to);
 

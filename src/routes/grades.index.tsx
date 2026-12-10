@@ -4,7 +4,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@/lib/convex-query";
 import { BarChart3 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import type { Gradebook } from "../../convex/lib/grades";
+import type { GradeSummaryRow } from "../../convex/grades";
 import { PageHeader } from "@/components/app/page-header";
 import { LedgerFold } from "@/components/course/ledger-fold";
 import { LedgerPastTerms } from "@/components/course/ledger-past";
@@ -24,16 +24,16 @@ export const Route = createFileRoute("/grades/")({
 function GradesIndex() {
   const { loading, courses, visible, other, past, termName, color } = useCourses();
   // One subscription for the whole page; every row reads its book from it.
-  const books = useQuery(api.grades.index);
+  const summaries = useQuery(api.grades.index);
   const info = useSyncInfo();
   const today = useToday();
   const now = useNow();
 
   const byCourse = useMemo(() => {
-    const map = new Map<number, Gradebook>();
-    for (const entry of books ?? []) map.set(entry.courseCanvasId, entry.book);
+    const map = new Map<number, GradeSummaryRow>();
+    for (const entry of summaries ?? []) map.set(entry.courseCanvasId, entry);
     return map;
-  }, [books]);
+  }, [summaries]);
 
   const rows = (list: Course[]) =>
     list.map((course) => (
@@ -41,7 +41,7 @@ function GradesIndex() {
         key={course.canvasId}
         course={course}
         color={color(course.canvasId)}
-        book={byCourse.get(course.canvasId)}
+        summary={byCourse.get(course.canvasId)}
         today={today}
       />
     ));
@@ -56,7 +56,7 @@ function GradesIndex() {
 
       {/* Capped and left on the gutter, so values sit near their names on wide screens. */}
       <div className="w-full md:max-w-[1128px]">
-        {loading || books === undefined ? (
+        {loading || summaries === undefined ? (
           <LedgerSkeleton />
         ) : courses.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">

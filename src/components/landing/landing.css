@@ -1,3 +1,6 @@
+@reference "../../index.css";
+@import "tailwindcss/utilities" source("./");
+
 /* Landing page (src/components/landing). Motion is transform and opacity
    only; `lp-*` names are shared with landing-motion.tsx. */
 .landing {

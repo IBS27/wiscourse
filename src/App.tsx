@@ -16,6 +16,12 @@ const router = createRouter({
   defaultPreloadDelay: 50,
 });
 
+// Preload the current route's JS chunk immediately in parallel with Clerk &
+// Convex auth handshaking instead of waiting for AuthBoundary to open.
+if (typeof window !== "undefined") {
+  void router.preloadRoute({ to: window.location.pathname as never }).catch(() => {});
+}
+
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router;

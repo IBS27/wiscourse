@@ -1,22 +1,26 @@
 // Generic upsert/prune for synced tables. Every synced table has the
 // `by_user_canvasId` index on ["userId", "canvasId"] and a `syncedAt`
-// column; this keeps the per-table store mutations to a one-liner.
+// column; per-(user, table, course) syncManifests avoid scanning full HTML
+// documents on unchanged replays and prunes.
 
-import type { TableNames } from "../_generated/dataModel";
-import type { Doc } from "../_generated/dataModel";
+import type { TableNames, Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import type { IndexRange, WithoutSystemFields } from "convex/server";
 import { sourceChanged } from "./courseSource";
 import { touchInterpretation } from "./interpretationRevision";
 import { removeSearchEntry, updateSearchEntry } from "./searchEntries";
-import schema from "../schema";
 import { sameValue } from "./equality";
 import { isListSource, syncListSummary, removeListSummary, type ListSource } from "./listSummaries";
 import { parseSyllabusFacts } from "./syllabusFacts";
+import {
+  computeManifestEntry,
+  getSyncedSchemaKeys,
+  incomingMatchesManifest,
+  loadSyncManifest,
+  saveSyncManifest,
+} from "./syncManifest";
+import { removePageSummary, syncPageSummary } from "./projections";
 
-// Convex's index-builder types don't distribute over a union of table
-// names, so the two shared indexes are typed structurally here. Every
-// SyncedTable declares both indexes in schema.ts with exactly these fields.
 type UserCanvasIdRange = {
   eq(field: "userId", value: string): {
     eq(field: "canvasId", value: number): IndexRange;
@@ -45,10 +49,18 @@ export type UpsertRow<T extends SyncedTableNames> = Omit<
 export interface UpsertOptions<T extends SyncedTableNames> {
   /** Preloaded existing rows keyed by canvasId (avoids per-row DB lookups). */
   existingByCanvasId?: Map<number, Doc<T>>;
-  /** When set, loads all rows for this course in a single scan and prunes omitted ids if `prune` is true. */
+  /** When set, scopes manifest & pruning to this course. */
   courseCanvasId?: number;
   /** Delete rows in `courseCanvasId` (or all user rows for `courses`) not present in `rows`. */
   prune?: boolean;
+  /** For discussions: prune only non-announcement rows in `courseCanvasId`. */
+  pruneNonAnnouncements?: boolean;
+}
+
+export interface UpsertResult {
+  deleted: number[];
+  changedCount: number;
+  changedCanvasIds: number[];
 }
 
 /**
@@ -64,22 +76,90 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
   rows: ReadonlyArray<UpsertRow<T>>,
   beforeWrite?: (existing: Doc<T> | null, next: UpsertRow<T>) => Promise<void>,
   options?: UpsertOptions<T>,
-): Promise<number[]> {
+): Promise<UpsertResult> {
   const now = Date.now();
   const courseActivity = new Map<string, boolean>();
+  const folderPaths = table === "files" ? new Map<number, string | undefined>() : undefined;
   const changedCourses = new Set<number>();
-  const schemaKeys = Object.keys(schema.tables[table].validator.fields).filter(
-    (key) =>
-      key !== "syncedAt" &&
-      key !== "userId" &&
-      !(table === "courses" && (key === "verifiedInstructors" || key === "syllabusFacts")),
-  );
+  const schemaKeys = getSyncedSchemaKeys(table);
+  const manifestCourseId =
+    options?.courseCanvasId !== undefined
+      ? options.courseCanvasId
+      : table === "courses"
+        ? 0
+        : undefined;
 
-  // Batch-load existing rows once instead of N sequential index lookups.
   let existingMap = options?.existingByCanvasId;
   let loadedCourseRows: Doc<T>[] | undefined;
+  let manifestDoc: Doc<"syncManifests"> | null = null;
+  let manifestEntries: Record<string, string> | undefined;
+  let candidateRows: ReadonlyArray<UpsertRow<T>> = rows;
+  let manifestDeleteIds: number[] | undefined;
+
+  // 1-doc manifest fast path: skip scanning full HTML documents on unchanged replays/prunes.
+  if (existingMap === undefined && manifestCourseId !== undefined) {
+    manifestDoc = await loadSyncManifest(ctx, userId, table, manifestCourseId);
+    if (manifestDoc !== null) {
+      manifestEntries = { ...manifestDoc.entries };
+      const dirty: UpsertRow<T>[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const canvasId = (row as unknown as SyncedDoc).canvasId;
+        const stored = manifestEntries[String(canvasId)];
+        if (!incomingMatchesManifest(table, stored, row as Record<string, unknown>)) {
+          dirty.push(row);
+        }
+      }
+      candidateRows = dirty;
+
+      if (options?.prune || options?.pruneNonAnnouncements) {
+        const keep = new Set<number>();
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i] as Record<string, unknown>;
+          if (options.pruneNonAnnouncements && r.isAnnouncement === true) continue;
+          keep.add(r.canvasId as number);
+        }
+        manifestDeleteIds = [];
+        for (const key in manifestEntries) {
+          if (options.pruneNonAnnouncements && manifestEntries[key].startsWith("A:")) continue;
+          const id = Number(key);
+          if (!keep.has(id)) manifestDeleteIds.push(id);
+        }
+      }
+
+      // Ultra-fast path: 0 changed rows and 0 deleted rows -> 1 doc read, 0 writes!
+      if (candidateRows.length === 0 && (manifestDeleteIds === undefined || manifestDeleteIds.length === 0)) {
+        return { deleted: [], changedCount: 0, changedCanvasIds: [] };
+      }
+
+      // Point-lookup ONLY the dirty rows and rows to delete.
+      const lookupIds = new Set<number>();
+      for (const row of candidateRows) lookupIds.add((row as unknown as SyncedDoc).canvasId);
+      if (manifestDeleteIds) {
+        for (const id of manifestDeleteIds) lookupIds.add(id);
+      }
+      const idsArr = [...lookupIds];
+      const fetched = (await Promise.all(
+        idsArr.map((canvasId) =>
+          ctx.db
+            .query(table)
+            .withIndex("by_user_canvasId", (q) =>
+              (q as unknown as UserCanvasIdRange).eq("userId", userId).eq("canvasId", canvasId),
+            )
+            .unique(),
+        ),
+      )) as Array<Doc<T> | null>;
+      existingMap = new Map();
+      for (let i = 0; i < fetched.length; i++) {
+        const doc = fetched[i];
+        if (doc !== null) existingMap.set(idsArr[i], doc);
+      }
+    }
+  }
+
+  // Fallback / cold-start batch load when no manifest exists yet.
   if (existingMap === undefined) {
-    if (options?.courseCanvasId !== undefined && (options.prune || rows.length >= 4)) {
+    if (options?.courseCanvasId !== undefined && (options.prune || options.pruneNonAnnouncements || rows.length >= 4)) {
       loadedCourseRows = (await ctx.db
         .query(table)
         .withIndex("by_user_course", (q) =>
@@ -115,12 +195,23 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
     } else {
       existingMap = new Map();
     }
+
+    // Seed manifest entries from the full course/user scan so all future syncs hit the 1-doc fast path.
+    if (loadedCourseRows !== undefined && manifestCourseId !== undefined) {
+      manifestEntries = {};
+      for (const r of loadedCourseRows) {
+        const rec = r as Record<string, unknown>;
+        manifestEntries[String(rec.canvasId as number)] = computeManifestEntry(table, rec);
+      }
+    }
   }
 
-  const reactivatedCourses = new Set<number>();
+  const changedCanvasIds: number[] = [];
   const postWrites: Array<Promise<void>> = [];
+  let manifestDirty = manifestDoc === null && manifestEntries !== undefined;
 
-  for (const row of rows) {
+  for (let rIdx = 0; rIdx < candidateRows.length; rIdx++) {
+    const row = candidateRows[rIdx];
     const canvasId = (row as unknown as SyncedDoc).canvasId;
     const existing = existingMap.get(canvasId) ?? null;
     const fields: Record<string, unknown> = {};
@@ -137,14 +228,9 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
       } else {
         fields.syllabusFacts = parseSyllabusFacts(nextBody);
       }
-      if (previous?.enrollmentState === "completed" && fields.enrollmentState !== "completed") {
-        reactivatedCourses.add(canvasId);
-      }
     }
     if (table === "pages" && incoming.body === undefined) {
       const previous = existing as Doc<"pages"> | null;
-      // Page metadata responses may omit the body. Explicit unavailable or
-      // locked responses must still remove previously accessible content.
       fields.body = incoming.contentUnavailable === true || incoming.lockedForUser === true
         ? "" : previous?.body;
       fields.contentUnavailable = incoming.contentUnavailable ?? previous?.contentUnavailable;
@@ -152,15 +238,13 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
     if (table === "assignments") {
       const previous = existing as Doc<"assignments"> | null;
       const submission = incoming.submission as Doc<"assignments">["submission"];
-      // No submission object means the endpoint did not include one. Clearing
-      // a grade is represented by a submission without postedAt/score/grade.
       fields.submission = submission === undefined ? previous?.submission : {
         ...submission, comments: submission.comments ?? previous?.submission?.comments,
       };
     }
     const doc = { ...fields, userId } as unknown as WithoutSystemFields<Doc<T>>;
     if (beforeWrite) await beforeWrite(existing, doc as UpsertRow<T>);
-    if (sourceChanged(table, existing, { ...existing, ...doc })) {
+    if (sourceChanged(table, existing, doc as Record<string, unknown>)) {
       const source = doc as { courseCanvasId?: number; canvasId?: number };
       const courseId = table === "courses" ? source.canvasId : source.courseCanvasId;
       if (courseId !== undefined) changedCourses.add(courseId);
@@ -175,7 +259,16 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
         }
       }
     }
+    if (manifestEntries !== undefined) {
+      const nextHash = computeManifestEntry(table, fields);
+      const key = String(canvasId);
+      if (manifestEntries[key] !== nextHash) {
+        manifestEntries[key] = nextHash;
+        manifestDirty = true;
+      }
+    }
     if (changed) {
+      changedCanvasIds.push(canvasId);
       postWrites.push(
         (async () => {
           let saved = existing;
@@ -183,7 +276,9 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
             await ctx.db.patch(existing._id, { ...doc, syncedAt: now });
           } else {
             const id = await ctx.db.insert(table, { ...doc, syncedAt: now });
-            if (isListSource(table)) saved = (await ctx.db.get(id)) as Doc<T>;
+            if (isListSource(table) || table === "pages") {
+              saved = (await ctx.db.get(id)) as Doc<T>;
+            }
           }
           const sideTasks: Array<Promise<void>> = [];
           if (isListSource(table) && saved) {
@@ -191,7 +286,12 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
               syncListSummary(ctx, table, { ...saved, ...doc } as unknown as Doc<ListSource>),
             );
           }
-          sideTasks.push(updateSearchEntry(ctx, table, doc, courseActivity));
+          if (table === "pages" && saved) {
+            sideTasks.push(
+              syncPageSummary(ctx, { ...saved, ...doc } as unknown as Doc<"pages">),
+            );
+          }
+          sideTasks.push(updateSearchEntry(ctx, table, doc, courseActivity, folderPaths));
           await Promise.all(sideTasks);
         })(),
       );
@@ -201,34 +301,85 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
   if (postWrites.length > 0) await Promise.all(postWrites);
 
   const deleted: number[] = [];
-  if (options?.prune && options.courseCanvasId !== undefined && loadedCourseRows !== undefined) {
-    const keep = new Set(rows.map((r) => (r as unknown as SyncedDoc).canvasId));
-    const toDelete = loadedCourseRows.filter(
-      (r) => !keep.has((r as unknown as SyncedDoc).canvasId),
+  if (manifestDeleteIds !== undefined && manifestDeleteIds.length > 0) {
+    await Promise.all(
+      manifestDeleteIds.map(async (canvasId) => {
+        const row = existingMap!.get(canvasId);
+        if (manifestEntries !== undefined) {
+          delete manifestEntries[String(canvasId)];
+          manifestDirty = true;
+        }
+        if (!row) return;
+        deleted.push(canvasId);
+        const tasks: Array<Promise<unknown>> = [
+          removeListSummary(ctx, table, userId, canvasId),
+          ctx.db.delete(row._id),
+          removeSearchEntry(ctx, table, userId, canvasId),
+        ];
+        if (table === "pages") tasks.push(removePageSummary(ctx, userId, canvasId));
+        await Promise.all(tasks);
+      }),
     );
+    if (deleted.length > 0 && options?.courseCanvasId !== undefined && sourceChanged(table, null, {})) {
+      changedCourses.add(options.courseCanvasId);
+    }
+  } else if ((options?.prune || options?.pruneNonAnnouncements) && loadedCourseRows !== undefined) {
+    const keep = new Set<number>();
+    for (const r of rows) {
+      const rec = r as Record<string, unknown>;
+      if (options.pruneNonAnnouncements && rec.isAnnouncement === true) continue;
+      keep.add(rec.canvasId as number);
+    }
+    const toDelete = loadedCourseRows.filter((r) => {
+      const rec = r as Record<string, unknown>;
+      if (options.pruneNonAnnouncements && rec.isAnnouncement === true) return false;
+      return !keep.has(rec.canvasId as number);
+    });
     if (toDelete.length > 0) {
       await Promise.all(
         toDelete.map(async (row) => {
           const canvasId = (row as unknown as SyncedDoc).canvasId;
           deleted.push(canvasId);
-          await Promise.all([
+          if (manifestEntries !== undefined) {
+            delete manifestEntries[String(canvasId)];
+            manifestDirty = true;
+          }
+          const tasks: Array<Promise<unknown>> = [
             removeListSummary(ctx, table, userId, canvasId),
             ctx.db.delete(row._id),
             removeSearchEntry(ctx, table, userId, canvasId),
-          ]);
+          ];
+          if (table === "pages") tasks.push(removePageSummary(ctx, userId, canvasId));
+          await Promise.all(tasks);
         }),
       );
-      if (sourceChanged(table, null, {})) changedCourses.add(options.courseCanvasId);
+      if (options.courseCanvasId !== undefined && sourceChanged(table, null, {})) {
+        changedCourses.add(options.courseCanvasId);
+      }
     }
   }
 
-  if (changedCourses.size > 0) {
-    await Promise.all(
-      [...changedCourses].map((courseId) => touchInterpretation(ctx, userId, courseId)),
-    );
+  const finalTasks: Array<Promise<unknown>> = [];
+  if (manifestDirty && manifestEntries !== undefined && manifestCourseId !== undefined) {
+    // Only write manifest if something actually changed or it is being created on a non-empty initial write.
+    if (manifestDoc !== null || changedCanvasIds.length > 0 || deleted.length > 0) {
+      finalTasks.push(
+        saveSyncManifest(ctx, manifestDoc, userId, table, manifestCourseId, manifestEntries),
+      );
+    }
   }
-  void reactivatedCourses;
-  return deleted;
+  if (changedCourses.size > 0) {
+    for (const courseId of changedCourses) {
+      finalTasks.push(touchInterpretation(ctx, userId, courseId));
+    }
+  }
+  if (finalTasks.length > 0) await Promise.all(finalTasks);
+
+  return {
+    deleted,
+    changedCount: changedCanvasIds.length,
+    changedCanvasIds,
+  };
 }
 
 /**
@@ -251,19 +402,19 @@ export async function pruneCourseRows<T extends SyncedTableNames>(
         .eq("courseCanvasId", courseCanvasId),
     )
     .collect()) as Doc<T>[];
-  const toDelete = rows.filter((row) => !keep.has((row as unknown as SyncedDoc).canvasId));
-  if (toDelete.length === 0) return [];
-  const deleted = toDelete.map((row) => (row as unknown as SyncedDoc).canvasId);
-  await Promise.all(
-    toDelete.map(async (row) => {
-      const canvasId = (row as unknown as SyncedDoc).canvasId;
-      await Promise.all([
-        removeListSummary(ctx, table, userId, canvasId),
-        ctx.db.delete(row._id),
-        removeSearchEntry(ctx, table, userId, canvasId),
-      ]);
-    }),
-  );
-  if (sourceChanged(table, null, {})) await touchInterpretation(ctx, userId, courseCanvasId);
+  const deleted: number[] = [];
+  for (const row of rows) {
+    const canvasId = (row as unknown as SyncedDoc).canvasId;
+    if (!keep.has(canvasId)) {
+      deleted.push(canvasId);
+      await removeListSummary(ctx, table, userId, canvasId);
+      if (table === "pages") await removePageSummary(ctx, userId, canvasId);
+      await ctx.db.delete(row._id);
+      await removeSearchEntry(ctx, table, userId, canvasId);
+    }
+  }
+  if (deleted.length > 0 && sourceChanged(table, null, {})) {
+    await touchInterpretation(ctx, userId, courseCanvasId);
+  }
   return deleted;
 }

@@ -89,7 +89,10 @@ export const setTimeZone = mutation({
       throw new Error("Unknown time zone");
     }
     const row = await ensurePrefs(ctx, userId);
-    await ctx.db.patch(row._id, { timeZone: args.timeZone ?? undefined });
+    await ctx.db.patch(row._id, {
+      timeZone: args.timeZone ?? undefined,
+      icsRevision: (row.icsRevision ?? 0) + 1,
+    });
     return null;
   },
 });
@@ -100,7 +103,10 @@ export const setIcsInclude = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const row = await ensurePrefs(ctx, userId);
-    await ctx.db.patch(row._id, { icsInclude: args.include });
+    await ctx.db.patch(row._id, {
+      icsInclude: args.include,
+      icsRevision: (row.icsRevision ?? 0) + 1,
+    });
     return null;
   },
 });
@@ -168,6 +174,22 @@ function clientName(userAgent: string): string {
   if (ua.includes("thunderbird")) return "Thunderbird";
   return userAgent.split(/[\s/]/)[0] || "a calendar app";
 }
+
+/** 1-doc ETag check for /ics/<secret>.ics conditional polling. */
+export const icsMeta = internalQuery({
+  args: { secret: v.string() },
+  returns: v.union(v.object({ etag: v.string() }), v.null()),
+  handler: async (ctx, args) => {
+    const prefs = await ctx.db
+      .query("userPrefs")
+      .withIndex("by_icsSecret", (q) => q.eq("icsSecret", args.secret))
+      .unique();
+    if (prefs === null) return null;
+    // Include day bucket so rolling relative windows refresh at least daily.
+    const dayBucket = Math.floor(Date.now() / 86_400_000);
+    return { etag: `"v${prefs.icsRevision ?? 0}-d${dayBucket}"` };
+  },
+});
 
 /** The rendered .ics for a secret, or null when no feed has it. */
 export const icsFeed = internalQuery({

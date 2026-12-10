@@ -44,19 +44,21 @@ export function isOverdue(item: TodoItem, now: number): boolean {
  * The calendar day an open item belongs on, or "overdue", or null when it
  * has neither a plan nor a due date (undated personal task).
  */
+const titleCollator = new Intl.Collator("en-US");
+
 export function agendaDay(
   item: TodoItem,
   todayKey: string,
   now: number,
 ): string | "overdue" | null {
-  const dueDay = item.dueAt === undefined ? undefined : dayKeyOf(item.dueAt);
-  const dueHasPassed = item.dueAt !== undefined && item.dueAt < now;
-
   if (isDone(item)) return null;
   // Submitted or graded work is never open, even before the due date.
   if (item.submission === "submitted" || item.submission === "graded") return null;
-  if (dueHasPassed) return isSettled(item) ? null : "overdue";
+  if (item.dueAt !== undefined && item.dueAt < now) {
+    return isSettled(item) ? null : "overdue";
+  }
 
+  const dueDay = item.dueAt === undefined ? undefined : dayKeyOf(item.dueAt);
   let planned = item.plannedDay;
   if (planned !== undefined && planned < todayKey) planned = todayKey; // roll forward
   if (planned === undefined) return dueDay ?? null;
@@ -103,7 +105,7 @@ export function buildAgenda(items: TodoItem[], opts: AgendaOptions): Bucket[] {
     const ad = isDone(a) ? 1 : 0;
     const bd = isDone(b) ? 1 : 0;
     if (ad !== bd) return ad - bd;
-    return (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || a.title.localeCompare(b.title);
+    return (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || (a.title === b.title ? 0 : titleCollator.compare(a.title, b.title));
   };
   for (const list of Object.values(buckets)) list.sort(byTime);
   // Overdue reads newest first: the item that just slipped is the one most
@@ -133,21 +135,33 @@ export function itemsByDay(
   now: number,
 ): Map<string, TodoItem[]> {
   const map = new Map<string, TodoItem[]>(days.map((d) => [d, []]));
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     if (isDone(item)) {
       if (item.doneAt !== undefined) map.get(dayKeyOf(item.doneAt))?.push(item);
       continue;
     }
-    const day = agendaDay(item, todayKey, now);
-    if (day === "overdue") {
-      if (item.dueAt !== undefined) map.get(dayKeyOf(item.dueAt))?.push(item);
+    if (item.submission === "submitted" || item.submission === "graded") continue;
+    const dueAt = item.dueAt;
+    if (dueAt !== undefined && dueAt < now) {
+      if (!isSettled(item)) map.get(dayKeyOf(dueAt))?.push(item);
       continue;
     }
+    const dueDay = dueAt === undefined ? undefined : dayKeyOf(dueAt);
+    let planned = item.plannedDay;
+    if (planned !== undefined && planned < todayKey) planned = todayKey;
+    const day =
+      planned === undefined
+        ? (dueDay ?? null)
+        : dueDay === undefined
+          ? planned
+          : planned < dueDay
+            ? planned
+            : dueDay;
     if (day !== null) map.get(day)?.push(item);
     // Also mark the due day when planned earlier: it shows on both.
-    if (item.dueAt !== undefined) {
-      const dueDay = dayKeyOf(item.dueAt);
-      if (dueDay !== day) map.get(dueDay)?.push(item);
+    if (dueDay !== undefined && dueDay !== day) {
+      map.get(dueDay)?.push(item);
     }
   }
   return map;

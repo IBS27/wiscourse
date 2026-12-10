@@ -25,6 +25,7 @@ import {
   type FunctionReturnType,
 } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
+import { QuerySnapshotStore, snapshotKeyFor } from "./query-snapshots";
 
 const DEFAULT_EXPIRATION_MS = 5 * 60_000;
 const DEFAULT_MAX_IDLE = 200;
@@ -41,16 +42,29 @@ class QueryCacheRegistry {
   private readonly convex: ConvexReactClient;
   private readonly expirationMs: number;
   private readonly maxIdle: number;
+  private readonly snapshots: QuerySnapshotStore | null;
   private idleCount = 0;
 
   constructor(
     convex: ConvexReactClient,
     expirationMs = DEFAULT_EXPIRATION_MS,
     maxIdle = DEFAULT_MAX_IDLE,
+    owner?: string,
   ) {
     this.convex = convex;
     this.expirationMs = expirationMs;
     this.maxIdle = maxIdle;
+    this.snapshots = owner ? new QuerySnapshotStore(owner) : null;
+  }
+
+  getSnapshot<T>(snapshotKey: string | null): T | undefined {
+    if (snapshotKey === null || this.snapshots === null) return undefined;
+    return this.snapshots.get<T>(snapshotKey);
+  }
+
+  recordSnapshot(snapshotKey: string | null, data: unknown): void {
+    if (snapshotKey === null || this.snapshots === null || data === undefined) return;
+    this.snapshots.set(snapshotKey, data);
   }
 
   start<Query extends FunctionReference<"query">>(
@@ -126,6 +140,7 @@ class QueryCacheRegistry {
     this.queries.clear();
     this.subs.clear();
     this.idleCount = 0;
+    this.snapshots?.dispose();
   }
 
   private scheduleEviction(queryKey: string, entry: CachedEntry): void {
@@ -163,17 +178,19 @@ const QueryCacheContext = createContext<QueryCacheRegistry | null>(null);
 
 export function ConvexQueryCacheProvider({
   children,
+  owner,
   expirationMs = DEFAULT_EXPIRATION_MS,
   maxIdle = DEFAULT_MAX_IDLE,
 }: {
   children: ReactNode;
+  owner?: string;
   expirationMs?: number;
   maxIdle?: number;
 }) {
   const convex = useConvex();
   const registry = useMemo(
-    () => new QueryCacheRegistry(convex, expirationMs, maxIdle),
-    [convex, expirationMs, maxIdle],
+    () => new QueryCacheRegistry(convex, expirationMs, maxIdle, owner),
+    [convex, expirationMs, maxIdle, owner],
   );
   useEffect(() => () => registry.dispose(), [registry]);
   return <QueryCacheContext value={registry}>{children}</QueryCacheContext>;
@@ -181,8 +198,8 @@ export function ConvexQueryCacheProvider({
 
 /**
  * Drop-in replacement for `convex/react`'s `useQuery` that keeps live
- * subscriptions warm across route/tab switches when mounted inside
- * `ConvexQueryCacheProvider`, and falls back cleanly when outside it.
+ * subscriptions warm across route/tab switches and hydrates immediately from
+ * per-owner SWR snapshots on reload while live subscriptions connect.
  */
 export function useQuery<Query extends FunctionReference<"query">>(
   query: Query,
@@ -194,6 +211,10 @@ export function useQuery<Query extends FunctionReference<"query">>(
   const skip = rawArg === "skip";
   const args = (skip ? undefined : (rawArg ?? {})) as FunctionArgs<Query> | undefined;
   const queryKey = args === undefined ? null : makeQueryKey(query, args as Record<string, unknown>);
+  const snapKey =
+    args === undefined || registry === null
+      ? null
+      : snapshotKeyFor(query, args as Record<string, unknown>);
   const latestRef = useRef({ query, args });
   latestRef.current = { query, args };
 
@@ -203,7 +224,16 @@ export function useQuery<Query extends FunctionReference<"query">>(
     return () => registry.end(id);
   }, [registry, id, queryKey]);
 
-  return useConvexQuery(query, ...queryArgs);
+  const live = useConvexQuery(query, ...queryArgs);
+
+  useEffect(() => {
+    if (live !== undefined && registry !== null && snapKey !== null) {
+      registry.recordSnapshot(snapKey, live);
+    }
+  }, [live, registry, snapKey]);
+
+  if (live !== undefined || skip) return live;
+  return registry?.getSnapshot<FunctionReturnType<Query>>(snapKey);
 }
 
 /**

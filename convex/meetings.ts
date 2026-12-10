@@ -6,6 +6,7 @@ import { mutation, query, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { meetingFields } from "./schema";
 import { requireUserId } from "./lib/auth";
+import { bumpIcsRevision } from "./lib/projections";
 
 export type MeetingFields = ObjectType<typeof meetingFields>;
 
@@ -73,13 +74,15 @@ export async function insertMeeting(
   args: MeetingFields,
 ): Promise<Id<"courseMeetings">> {
   validateMeeting(args);
-  return await ctx.db.insert("courseMeetings", {
+  const id = await ctx.db.insert("courseMeetings", {
     userId,
     ...args,
     days: [...args.days].sort((a, b) => a - b),
     label: clean(args.label),
     location: clean(args.location),
   });
+  await bumpIcsRevision(ctx, userId);
+  return id;
 }
 
 /** Deletes the user's meeting; a missing one is already gone. */
@@ -91,6 +94,7 @@ export async function deleteMeeting(
   const existing = await ctx.db.get(id);
   if (existing === null || existing.userId !== userId) return;
   await ctx.db.delete(id);
+  await bumpIcsRevision(ctx, userId);
 }
 
 export const create = mutation({
@@ -117,6 +121,7 @@ export const update = mutation({
       label: clean(args.label),
       location: clean(args.location),
     });
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });

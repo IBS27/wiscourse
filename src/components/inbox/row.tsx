@@ -42,7 +42,11 @@ export const InboxRow = memo(function InboxRow({
         "[&:has(+[aria-current])]:after:hidden",
         selected ? "before:bg-[color-mix(in_oklab,var(--ink)_7%,transparent)] after:hidden" : "hover:before:bg-hover",
       )}
-      style={courseStyle(color(item.courseCanvasId))}
+      style={{
+        ...courseStyle(color(item.courseCanvasId)),
+        contentVisibility: "auto",
+        containIntrinsicSize: "auto 74px",
+      }}
     >
       {/* Unread lives in one fixed 12px column, left of the icon, on every feed list. */}
       <span className="mr-[10px] flex w-3 shrink-0 justify-center pt-[7px]">

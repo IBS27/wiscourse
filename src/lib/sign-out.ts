@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useClerk } from "@clerk/clerk-react";
 import { AUTH_TIMEOUT, reportAuthEvent } from "./auth-recovery";
+import { forgetQuerySnapshots } from "./query-snapshots";
 
 export function useSignOut() {
   const { signOut } = useClerk();
@@ -12,6 +13,7 @@ export function useSignOut() {
     inFlight.current = true;
     setPending(true);
     setError(null);
+    forgetQuerySnapshots(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([

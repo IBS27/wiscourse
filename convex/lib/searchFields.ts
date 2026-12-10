@@ -19,6 +19,7 @@ export const searchFields = {
   htmlUrl: v.string(),
   pageSlug: v.optional(v.string()),
   folderCanvasId: v.optional(v.number()),
+  folderPath: v.optional(v.string()),
   size: v.optional(v.number()),
   dueAt: v.optional(v.number()),
   score: v.optional(v.number()),

@@ -140,131 +140,235 @@ function pct(earned: number, possible: number): number | undefined {
   return possible > 0 ? (earned / possible) * 100 : undefined;
 }
 
-function summarizeGroup(group: GradeGroup, whatIf: WhatIf, weighted: boolean): GroupResult {
-  const rows: RowResult[] = group.assignments.map((row) => {
-    const hypothetical = whatIf.has(row.canvasId);
-    const counted =
-      row.omitFromFinalGrade !== true &&
-      row.excused !== true &&
-      row.gradingType !== "not_graded" &&
-      (row.pointsPossible ?? 0) >= 0;
-    const effectiveScore = hypothetical ? whatIf.get(row.canvasId) : row.score;
-    return {
-      row,
-      counted,
-      graded: counted && effectiveScore !== undefined,
-      hypothetical: counted && hypothetical,
-      dropped: false,
-      // Kept for display even when the row is out of the arithmetic (an
-      // omitted row still shows its 19 / 20 beside "not counted").
-      effectiveScore,
-    };
-  });
+const EMPTY_WHAT_IF: WhatIf = new Map();
 
-  applyDropRules(group, rows);
+function summarizeGroup(
+  group: GradeGroup,
+  whatIf: WhatIf,
+  weighted: boolean,
+): { result: GroupResult; hypotheticalCount: number } {
+  const assignments = group.assignments;
+  const n = assignments.length;
+  const hasWhatIf = whatIf.size > 0;
+  const dropLow = group.dropLowest ?? 0;
+  const dropHigh = group.dropHighest ?? 0;
+  const hasDrops = dropLow > 0 || dropHigh > 0;
+  const protectedIds =
+    hasDrops && group.neverDrop && group.neverDrop.length > 0
+      ? new Set(group.neverDrop)
+      : undefined;
 
+  const rows: RowResult[] = new Array(n);
   let earned = 0;
   let gradedPossible = 0;
   let settledPossible = 0;
   let ungradedPossible = 0;
   let gradedCount = 0;
   let countedCount = 0;
-  for (const r of rows) {
-    if (!r.counted) continue;
+  let hypotheticalCount = 0;
+
+  let poolRows: RowResult[] | undefined;
+  let poolScores: number[] | undefined;
+  let poolPoss: number[] | undefined;
+  let allSamePoints = true;
+  let firstPoints = -1;
+
+  if (hasDrops) {
+    poolRows = [];
+    poolScores = [];
+    poolPoss = [];
+  }
+
+  for (let i = 0; i < n; i++) {
+    const row = assignments[i];
+    const hypothetical = hasWhatIf && whatIf.has(row.canvasId);
+    const possible = row.pointsPossible ?? 0;
+    const counted =
+      row.omitFromFinalGrade !== true &&
+      row.excused !== true &&
+      row.gradingType !== "not_graded" &&
+      possible >= 0;
+    const effectiveScore = hypothetical ? whatIf.get(row.canvasId) : row.score;
+    const graded = counted && effectiveScore !== undefined;
+    const isHypo = counted && hypothetical;
+    const rr: RowResult = {
+      row,
+      counted,
+      graded,
+      hypothetical: isHypo,
+      dropped: false,
+      effectiveScore,
+    };
+    rows[i] = rr;
+
+    if (!counted) continue;
     countedCount++;
-    const possible = r.row.pointsPossible ?? 0;
-    if (r.graded) {
+    if (isHypo) hypotheticalCount++;
+    if (graded) {
       gradedCount++;
-      settledPossible += possible;
-      if (r.dropped) continue;
-      earned += r.effectiveScore ?? 0;
+      const score = effectiveScore!;
+      earned += score;
       gradedPossible += possible;
+      settledPossible += possible;
+      if (hasDrops && (protectedIds === undefined || !protectedIds.has(row.canvasId))) {
+        poolRows!.push(rr);
+        poolScores!.push(score);
+        poolPoss!.push(possible);
+        if (firstPoints === -1) firstPoints = possible;
+        else if (possible !== firstPoints) allSamePoints = false;
+      }
     } else {
       ungradedPossible += possible;
     }
   }
-  // A dropped row is still settled work: coverage counts it, the average
-  // does not.
-  const total = settledPossible + ungradedPossible;
-  return {
-    group,
-    rows,
-    earned,
-    gradedPossible,
-    settledPossible,
-    ungradedPossible,
-    percent: pct(earned, gradedPossible),
-    coverage: total > 0 ? settledPossible / total : 0,
-    gradedCount,
-    countedCount,
-    weight: weighted ? (group.groupWeight ?? 0) : 0,
-  };
-}
 
-/**
- * Canvas's drop rules pick the assignment whose removal moves the group
- * percentage the most — not the lowest percentage — so a 50/100 goes
- * before a 1/10. Greedy, one drop at a time, which is what Canvas does for
- * the common cases. `neverDrop` rows are never candidates but still count
- * toward the "keep at least one" floor.
- */
-function applyDropRules(group: GradeGroup, rows: RowResult[]): void {
-  const dropLow = group.dropLowest ?? 0;
-  const dropHigh = group.dropHighest ?? 0;
-  if (dropLow <= 0 && dropHigh <= 0) return;
+  if (hasDrops && poolRows!.length > 0 && gradedCount > 1) {
+    const pRows = poolRows!;
+    const pScores = poolScores!;
+    const pPoss = poolPoss!;
+    const poolLen = pRows.length;
+    let keptCount = gradedCount;
 
-  const protectedIds = new Set(group.neverDrop ?? []);
-  let keptCount = 0;
-  let totalEarned = 0;
-  let totalPossible = 0;
-  const pool: RowResult[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (!r.graded) continue;
-    keptCount++;
-    totalEarned += r.effectiveScore ?? 0;
-    totalPossible += r.row.pointsPossible ?? 0;
-    if (!protectedIds.has(r.row.canvasId)) pool.push(r);
+    // Equal-points O(N) fast path: when every candidate has the same positive
+    // pointsPossible and removing all drops leaves > 0 points, dropping the
+    // item maximizing (earned - score) / (possible - p) is strictly equivalent
+    // to picking the lowest score (and highest score for dropHigh).
+    const maxDrops = Math.min(dropLow + dropHigh, keptCount - 1, poolLen);
+    if (allSamePoints && firstPoints > 0 && gradedPossible - maxDrops * firstPoints > 0) {
+      for (let d = 0; d < dropLow && keptCount > 1; d++) {
+        let bestIdx = -1;
+        let minScore = Infinity;
+        for (let j = 0; j < poolLen; j++) {
+          if (pPoss[j] < 0) continue;
+          const sc = pScores[j];
+          if (sc < minScore) {
+            minScore = sc;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx < 0) break;
+        pRows[bestIdx].dropped = true;
+        earned -= pScores[bestIdx];
+        gradedPossible -= firstPoints;
+        pPoss[bestIdx] = -1;
+        keptCount--;
+      }
+      for (let d = 0; d < dropHigh && keptCount > 1; d++) {
+        let bestIdx = -1;
+        let maxScore = -Infinity;
+        for (let j = 0; j < poolLen; j++) {
+          if (pPoss[j] < 0) continue;
+          const sc = pScores[j];
+          if (sc > maxScore) {
+            maxScore = sc;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx < 0) break;
+        pRows[bestIdx].dropped = true;
+        earned -= pScores[bestIdx];
+        gradedPossible -= firstPoints;
+        pPoss[bestIdx] = -1;
+        keptCount--;
+      }
+    } else {
+      // General variable-points greedy Canvas drop rules over flat numeric arrays.
+      for (let d = 0; d < dropLow && keptCount > 1; d++) {
+        let bestIdx = -1;
+        let bestPercent = -Infinity;
+        for (let j = 0; j < poolLen; j++) {
+          const pp = pPoss[j];
+          if (pp < 0) continue;
+          const remPossible = gradedPossible - pp;
+          const p = remPossible > 0 ? (earned - pScores[j]) / remPossible : 0;
+          if (p > bestPercent) {
+            bestPercent = p;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx < 0) break;
+        pRows[bestIdx].dropped = true;
+        earned -= pScores[bestIdx];
+        gradedPossible -= pPoss[bestIdx];
+        pPoss[bestIdx] = -1;
+        keptCount--;
+      }
+      for (let d = 0; d < dropHigh && keptCount > 1; d++) {
+        let bestIdx = -1;
+        let bestPercent = Infinity;
+        for (let j = 0; j < poolLen; j++) {
+          const pp = pPoss[j];
+          if (pp < 0) continue;
+          const remPossible = gradedPossible - pp;
+          const p = remPossible > 0 ? (earned - pScores[j]) / remPossible : 0;
+          if (p < bestPercent) {
+            bestPercent = p;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx < 0) break;
+        pRows[bestIdx].dropped = true;
+        earned -= pScores[bestIdx];
+        gradedPossible -= pPoss[bestIdx];
+        pPoss[bestIdx] = -1;
+        keptCount--;
+      }
+    }
   }
 
-  const drop = (count: number, pick: "lowest" | "highest") => {
-    for (let i = 0; i < count; i++) {
-      if (keptCount <= 1 || pool.length === 0) return;
-      let bestIdx = -1;
-      let bestPercent = pick === "lowest" ? -Infinity : Infinity;
-      for (let j = 0; j < pool.length; j++) {
-        const r = pool[j];
-        const remPossible = totalPossible - (r.row.pointsPossible ?? 0);
-        const p = remPossible > 0 ? (totalEarned - (r.effectiveScore ?? 0)) / remPossible : 0;
-        if (pick === "lowest" ? p > bestPercent : p < bestPercent) {
-          bestIdx = j;
-          bestPercent = p;
-        }
-      }
-      if (bestIdx < 0) return;
-      const best = pool[bestIdx];
-      best.dropped = true;
-      keptCount--;
-      totalEarned -= best.effectiveScore ?? 0;
-      totalPossible -= best.row.pointsPossible ?? 0;
-      pool.splice(bestIdx, 1);
-    }
+  const total = settledPossible + ungradedPossible;
+  return {
+    result: {
+      group,
+      rows,
+      earned,
+      gradedPossible,
+      settledPossible,
+      ungradedPossible,
+      percent: pct(earned, gradedPossible),
+      coverage: total > 0 ? settledPossible / total : 0,
+      gradedCount,
+      countedCount,
+      weight: weighted ? (group.groupWeight ?? 0) : 0,
+    },
+    hypotheticalCount,
   };
-  drop(dropLow, "lowest");
-  drop(dropHigh, "highest");
 }
 
-export function summarize(book: Gradebook, whatIf: WhatIf = new Map()): Summary {
+export function summarize(book: Gradebook, whatIf: WhatIf = EMPTY_WHAT_IF): Summary {
   const weighted = book.course.applyAssignmentGroupWeights === true;
-  const groups = book.groups.map((group) => summarizeGroup(group, whatIf, weighted));
-  const edits = groups.reduce(
-    (n, g) => n + g.rows.filter((r) => r.hypothetical).length,
-    0,
-  );
-  const pointsRemaining = groups.reduce((n, g) => n + g.ungradedPossible, 0);
-  const pointsEarned = groups.reduce((n, g) => n + g.earned, 0);
-  const pointsGraded = groups.reduce((n, g) => n + g.gradedPossible, 0);
-  const pointsSettled = groups.reduce((n, g) => n + g.settledPossible, 0);
+  const rawGroups = book.groups;
+  const gLen = rawGroups.length;
+  const groups: GroupResult[] = new Array(gLen);
+
+  let edits = 0;
+  let pointsRemaining = 0;
+  let pointsEarned = 0;
+  let pointsGraded = 0;
+  let pointsSettled = 0;
+  let totalWeight = 0;
+  let gradedWeight = 0;
+  let weightedSum = 0;
+  let weightedCoverage = 0;
+
+  for (let i = 0; i < gLen; i++) {
+    const { result: g, hypotheticalCount } = summarizeGroup(rawGroups[i], whatIf, weighted);
+    groups[i] = g;
+    edits += hypotheticalCount;
+    pointsRemaining += g.ungradedPossible;
+    pointsEarned += g.earned;
+    pointsGraded += g.gradedPossible;
+    pointsSettled += g.settledPossible;
+    if (weighted && g.weight > 0 && g.settledPossible + g.ungradedPossible > 0) {
+      totalWeight += g.weight;
+      weightedCoverage += g.weight * g.coverage;
+      if (g.percent !== undefined) {
+        gradedWeight += g.weight;
+        weightedSum += g.weight * g.percent;
+      }
+    }
+  }
+
   const pointsPossible = pointsGraded + pointsRemaining;
 
   if (!weighted) {
@@ -272,7 +376,10 @@ export function summarize(book: Gradebook, whatIf: WhatIf = new Map()): Summary 
       weighted,
       groups,
       score: pct(pointsEarned, pointsGraded),
-      coverage: pointsSettled + pointsRemaining > 0 ? pointsSettled / (pointsSettled + pointsRemaining) : 0,
+      coverage:
+        pointsSettled + pointsRemaining > 0
+          ? pointsSettled / (pointsSettled + pointsRemaining)
+          : 0,
       pointsRemaining,
       edits,
       pointsPossible,
@@ -280,21 +387,11 @@ export function summarize(book: Gradebook, whatIf: WhatIf = new Map()): Summary 
     };
   }
 
-  // A weighted group with no assignments yet (the final exam Canvas has
-  // not created) carries no points, so it is out of every denominator —
-  // the same way Canvas rescales around it.
-  const carrying = groups.filter((g) => g.weight > 0 && g.settledPossible + g.ungradedPossible > 0);
-  const totalWeight = carrying.reduce((n, g) => n + g.weight, 0);
-  const gradedWeight = carrying.filter((g) => g.percent !== undefined).reduce((n, g) => n + g.weight, 0);
-  const weightedSum = carrying.reduce((n, g) => n + g.weight * (g.percent ?? 0), 0);
   return {
     weighted,
     groups,
     score: gradedWeight > 0 ? weightedSum / gradedWeight : undefined,
-    coverage:
-      totalWeight > 0
-        ? carrying.reduce((n, g) => n + g.weight * g.coverage, 0) / totalWeight
-        : 0,
+    coverage: totalWeight > 0 ? weightedCoverage / totalWeight : 0,
     pointsRemaining,
     edits,
     pointsPossible,

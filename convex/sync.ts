@@ -255,10 +255,6 @@ async function runFullSync(
   session: CanvasSession,
 ): Promise<void> {
   const { client } = session;
-  await ctx.runMutation(internal.syncStore.setSyncStatus, {
-    userId,
-    status: "syncing",
-  });
 
   const courseIncludes = [
     "term",
@@ -318,19 +314,28 @@ async function runFullSync(
         ),
       undefined,
     );
-    const submissions = active
-      ? await tolerateDisabledTab(
-          () =>
-            client.getPaginated<CanvasSubmission>(
-              `/courses/${course.id}/students/submissions`,
-              {
-                "student_ids[]": ["self"],
-                "include[]": ["submission_comments"],
-              },
-            ),
-          [],
-        )
-      : [];
+    const hasAnySubmission =
+      assignments !== undefined &&
+      assignments.some(
+        (a) =>
+          a.submission !== undefined &&
+          (a.submission.submitted_at != null ||
+            a.submission.workflow_state !== "unsubmitted"),
+      );
+    const submissions =
+      active && hasAnySubmission
+        ? await tolerateDisabledTab(
+            () =>
+              client.getPaginated<CanvasSubmission>(
+                `/courses/${course.id}/students/submissions`,
+                {
+                  "student_ids[]": ["self"],
+                  "include[]": ["submission_comments"],
+                },
+              ),
+            [],
+          )
+        : [];
     const submissionByAssignment = new Map(
       submissions.map((submission) => [submission.assignment_id, submission]),
     );

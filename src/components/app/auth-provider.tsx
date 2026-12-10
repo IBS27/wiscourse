@@ -9,6 +9,7 @@ import { ConnectionBanner, type AuthNotice } from "@/components/app/connection-b
 import { AUTH_TIMEOUT, createGate, createLatest, createTokenFetcher, reportAuthEvent, type AuthFailure } from "@/lib/auth-recovery";
 import { OwnerConvexClient } from "@/lib/convex-client";
 import { ConvexQueryCacheProvider } from "@/lib/convex-query";
+import { forgetQuerySnapshots } from "@/lib/query-snapshots";
 import { DraftContext, DraftStore, forgetKeptDrafts } from "@/lib/drafts";
 import { OwnerSession } from "@/lib/owner-session";
 import { useSignOut } from "@/lib/sign-out";
@@ -48,8 +49,11 @@ export function AuthProvider({ url, createClient = createConvexClient, children 
   const owner = resolved || identity !== null ? identity : lastOwner;
   if (lastOwner !== owner) setLastOwner(owner);
   useEffect(() => {
-    // The same rule for drafts kept in this tab's storage.
-    if (resolved || identity !== null) forgetKeptDrafts(identity);
+    // The same rule for drafts and cached query snapshots kept in storage.
+    if (resolved || identity !== null) {
+      forgetKeptDrafts(identity);
+      forgetQuerySnapshots(identity);
+    }
   }, [resolved, identity]);
   if (owner) {
     return <UserSession key={JSON.stringify([owner, url])} owner={owner} url={url} createClient={createClient}>{children}</UserSession>;
@@ -170,7 +174,7 @@ function useClerkAuth() {
 
 function AuthBoundary({ children }: { children: ReactNode }) {
   const { isLoaded, isSignedIn } = useAuth();
-  const { failure } = useContext(RecoveryContext)!;
+  const { owner, failure } = useContext(RecoveryContext)!;
   const { status } = useClerk();
   const { isAuthenticated, isLoading, isRefreshing } = useConvexAuth();
   // A Clerk gap: no user reported, while the provider above keeps this owner.
@@ -204,7 +208,7 @@ function AuthBoundary({ children }: { children: ReactNode }) {
       : failure === "configuration" ? "unverified"
         : recovery.exhausted ? "stalled"
           : isRefreshing || failure !== null ? "retrying" : null;
-  return <ConvexQueryCacheProvider>
+  return <ConvexQueryCacheProvider owner={owner}>
     {children}
     <ConnectionBanner auth={kind && { kind, retry: recovery.retryNow }} />
   </ConvexQueryCacheProvider>;

@@ -12,6 +12,13 @@ import { internalMutation } from "./_generated/server";
 import { completionRequirement, moduleItemType, moduleState } from "./schema";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { upsertByCanvasId } from "./lib/upsert";
+import {
+  rebuildCourseHubMeta,
+  rebuildCourseModuleTree,
+  removePageSummary,
+  syncPageSummary,
+} from "./lib/projections";
+import { loadSyncManifest, patchManifestRow, saveSyncManifest } from "./lib/syncManifest";
 
 // Row validators mirror the schema tables minus the columns this layer
 // fills in itself (userId, courseCanvasId, syncedAt).
@@ -101,10 +108,13 @@ export const upsertModules = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "modules", args.userId, rows, undefined, {
+    const res = await upsertByCanvasId(ctx, "modules", args.userId, rows, undefined, {
       courseCanvasId: args.courseCanvasId,
       prune: args.prune,
     });
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
+    }
     return null;
   },
 });
@@ -122,10 +132,13 @@ export const upsertModuleItems = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "moduleItems", args.userId, rows, undefined, {
+    const res = await upsertByCanvasId(ctx, "moduleItems", args.userId, rows, undefined, {
       courseCanvasId: args.courseCanvasId,
       prune: args.prune,
     });
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
+    }
     return null;
   },
 });
@@ -185,10 +198,13 @@ export const upsertFiles = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "files", args.userId, rows, undefined, {
+    const res = await upsertByCanvasId(ctx, "files", args.userId, rows, undefined, {
       courseCanvasId: args.courseCanvasId,
       prune: args.prune,
     });
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await rebuildCourseHubMeta(ctx, args.userId, args.courseCanvasId);
+    }
     return null;
   },
 });
@@ -202,6 +218,38 @@ export const prunePages = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const keep = new Set(args.keepCanvasIds);
+    // 1-doc manifest fast path avoids scanning all full HTML page docs.
+    const manifest = await loadSyncManifest(ctx, args.userId, "pages", args.courseCanvasId);
+    if (manifest !== null) {
+      const toDeleteIds: number[] = [];
+      for (const key in manifest.entries) {
+        const id = Number(key);
+        if (!keep.has(id)) toDeleteIds.push(id);
+      }
+      if (toDeleteIds.length === 0) return null;
+      const nextEntries = { ...manifest.entries };
+      await Promise.all([
+        touchInterpretation(ctx, args.userId, args.courseCanvasId),
+        ...toDeleteIds.map(async (canvasId) => {
+          delete nextEntries[String(canvasId)];
+          const page = await ctx.db
+            .query("pages")
+            .withIndex("by_user_canvasId", (q) =>
+              q.eq("userId", args.userId).eq("canvasId", canvasId),
+            )
+            .unique();
+          await Promise.all([
+            page ? ctx.db.delete(page._id) : Promise.resolve(),
+            removePageSummary(ctx, args.userId, canvasId),
+            removeSearchEntry(ctx, "pages", args.userId, canvasId),
+          ]);
+        }),
+      ]);
+      await saveSyncManifest(ctx, manifest, args.userId, "pages", args.courseCanvasId, nextEntries);
+      return null;
+    }
+
     const pages = await ctx.db
       .query("pages")
       .withIndex("by_user_course", (q) =>
@@ -210,7 +258,6 @@ export const prunePages = internalMutation({
       .take(2001);
     if (pages.length > 2000)
       throw new Error("Course page snapshot exceeds 2000 pages");
-    const keep = new Set(args.keepCanvasIds);
     const toDelete = pages.filter((page) => !keep.has(page.canvasId));
     if (toDelete.length > 0) {
       await Promise.all([
@@ -218,6 +265,7 @@ export const prunePages = internalMutation({
         ...toDelete.map(async (page) => {
           await Promise.all([
             ctx.db.delete(page._id),
+            removePageSummary(ctx, args.userId, page.canvasId),
             removeSearchEntry(ctx, "pages", args.userId, page.canvasId),
           ]);
         }),
@@ -241,13 +289,14 @@ export const markPageUnavailable = internalMutation({
       )
       .unique();
     if (page && (!page.contentUnavailable || page.body)) {
-      await touchInterpretation(ctx, args.userId, args.courseCanvasId);
-      await ctx.db.patch(page._id, { body: "", contentUnavailable: true, syncedAt: Date.now() });
-      await updateSearchEntry(ctx, "pages", {
-        ...page,
-        body: "",
-        contentUnavailable: true,
-      });
+      const updated = { ...page, body: "", contentUnavailable: true };
+      await Promise.all([
+        touchInterpretation(ctx, args.userId, args.courseCanvasId),
+        ctx.db.patch(page._id, { body: "", contentUnavailable: true, syncedAt: Date.now() }),
+        syncPageSummary(ctx, updated),
+        updateSearchEntry(ctx, "pages", updated),
+        patchManifestRow(ctx, args.userId, "pages", args.courseCanvasId, page.canvasId, updated),
+      ]);
     }
     return null;
   },
@@ -277,9 +326,14 @@ export const setFrontPage = internalMutation({
       const now = Date.now();
       await Promise.all([
         touchInterpretation(ctx, args.userId, args.courseCanvasId),
-        ...stale.map((page) =>
-          ctx.db.patch(page._id, { isFrontPage: false, syncedAt: now }),
-        ),
+        ...stale.map(async (page) => {
+          const updated = { ...page, isFrontPage: false };
+          await Promise.all([
+            ctx.db.patch(page._id, { isFrontPage: false, syncedAt: now }),
+            syncPageSummary(ctx, updated),
+            patchManifestRow(ctx, args.userId, "pages", args.courseCanvasId, page.canvasId, updated),
+          ]);
+        }),
       ]);
     }
     return null;
