@@ -46,6 +46,7 @@ import {
 } from "./calendar";
 import { deleteMeeting, insertMeeting, validateMeeting, type MeetingFields } from "./meetings";
 import { patchCoursePrefs } from "./courses";
+import { bumpIcsRevision } from "./lib/projections";
 
 type Op = Infer<typeof assistantOp>;
 type TaskState = Infer<typeof taskState>;
@@ -568,6 +569,7 @@ export const undo = mutation({
     const { userId, change } = await ownChange(ctx, args.changeId);
     if (change.status !== "applied") fail("Only applied changes can be undone");
     await undoOps(ctx, userId, change.ops);
+    await bumpIcsRevision(ctx, userId);
     await ctx.db.patch(change._id, { status: "undone", settledAt: Date.now() });
     return null;
   },
