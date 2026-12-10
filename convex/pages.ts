@@ -26,22 +26,31 @@ function summarize(page: Doc<"pages">): PageSummary {
 
 /**
  * Page index for a course. Reads compact `pageSummaries` (no HTML bodies)
- * with fallback to `pages` if summaries haven't been populated yet.
+ * only once `courseHubMeta.pageSummariesReady` confirms the course's page
+ * summaries are complete; otherwise falls back to `pages`.
  */
 export const listByCourse = query({
   args: { courseCanvasId: v.number() },
   handler: async (ctx, args): Promise<PageSummary[]> => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
-    const summaries = await ctx.db
-      .query("pageSummaries")
+    const hubMeta = await ctx.db
+      .query("courseHubMeta")
       .withIndex("by_user_course", (q) =>
         q
           .eq("userId", identity.subject)
           .eq("courseCanvasId", args.courseCanvasId),
       )
-      .collect();
-    if (summaries.length > 0) {
+      .unique();
+    if (hubMeta?.pageSummariesReady === true) {
+      const summaries = await ctx.db
+        .query("pageSummaries")
+        .withIndex("by_user_course", (q) =>
+          q
+            .eq("userId", identity.subject)
+            .eq("courseCanvasId", args.courseCanvasId),
+        )
+        .collect();
       return summaries
         .sort((a, b) => {
           if (a.isFrontPage !== b.isFrontPage) return a.isFrontPage ? -1 : 1;

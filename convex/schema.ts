@@ -598,13 +598,15 @@ const todoSnapshotItemValidator = v.object({
 });
 
 export default defineSchema({
-  // Per-course compact sync manifests: 1 doc per (user, table, course) storing
-  // split content hashes so unchanged replays skip scanning full documents.
+  // Per-course compact sync manifests: sharded array chunks (1 doc for <2000 rows)
+  // storing split content hashes so unchanged replays skip scanning full documents
+  // without ever hitting Convex's 1024-key object limit.
   syncManifests: defineTable({
     userId: v.string(),
     table: v.string(),
     courseCanvasId: v.number(),
-    entries: v.record(v.string(), v.string()),
+    chunk: v.number(),
+    entries: v.array(v.object({ id: v.number(), hash: v.string() })),
   }).index("by_user_table_course", ["userId", "table", "courseCanvasId"]),
 
   // Compact page metadata without HTML body (for pages.listByCourse & staff checks).
@@ -669,11 +671,13 @@ export default defineSchema({
     }),
   }).index("by_user_course", ["userId", "courseCanvasId"]),
 
-  // Compact per-course recent-files metadata (for courses.hub & files.fresh*).
+  // Compact per-course recent-files metadata (for courses.hub & files.fresh*)
+  // plus per-course completeness marker for pageSummaries.
   courseHubMeta: defineTable({
     userId: v.string(),
     courseCanvasId: v.number(),
     active: v.boolean(),
+    pageSummariesReady: v.optional(v.boolean()),
     recentFiles: v.array(
       v.object({
         canvasId: v.number(),
@@ -696,12 +700,13 @@ export default defineSchema({
     .index("by_user_course", ["userId", "courseCanvasId"]),
 
   // 1-doc seen map for inbox kinds only (avoids scanning moduleItem/file seen rows).
+  // Stored as pruned arrays so it never hits Convex's 1024-key object limit.
   inboxSeenState: defineTable({
     userId: v.string(),
-    discussion: v.record(v.string(), v.number()),
-    assignment: v.record(v.string(), v.number()),
-    grade: v.record(v.string(), v.object({ seenAt: v.number(), seenVersion: v.optional(v.string()) })),
-    assignmentChange: v.record(v.string(), v.object({ seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+    discussion: v.array(v.object({ id: v.number(), seenAt: v.number() })),
+    assignment: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+    grade: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+    assignmentChange: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
   }).index("by_user", ["userId"]),
 
   // Pre-projected deduped Canvas todos per course (1 doc per active course).

@@ -19,6 +19,10 @@ http.route({
     if (meta === null) return new Response("Not found", { status: 404 });
     const ifNoneMatch = request.headers.get("if-none-match");
     if (ifNoneMatch !== null && ifNoneMatch.includes(meta.etag)) {
+      await ctx.runMutation(internal.prefs.recordIcsFetch, {
+        secret,
+        userAgent: request.headers.get("user-agent") ?? undefined,
+      });
       return new Response(null, {
         status: 304,
         headers: {

@@ -355,46 +355,58 @@ export const index = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
     const userId = identity.subject;
-    const summaries = await ctx.db
-      .query("courseGradeSummaries")
-      .withIndex("by_user_active", (q) =>
-        q.eq("userId", userId).eq("active", true),
-      )
-      .collect();
-    if (summaries.length > 0) {
-      return summaries.map((cached) => ({
-        courseCanvasId: cached.courseCanvasId,
-        course: cached.course,
-        weighted: cached.weighted,
-        usesWeights: cached.usesWeights,
-        weightedGroupCount: cached.weightedGroupCount,
-        coverage: cached.coverage,
-        pointsSettled: cached.pointsSettled,
-        pointsTotal: cached.pointsTotal,
-        pointsRemaining: cached.pointsRemaining,
-        gradedCount: cached.gradedCount,
-        assignmentCount: cached.assignmentCount,
-        heaviestGroup: cached.heaviestGroup,
-        groupWeights: cached.groupWeights,
-        latestPosted: cached.latestPosted,
-      }));
-    }
-
     const compact = await compactListsEnabled(ctx);
-    const [courses, prefs] = await Promise.all([
+    const [summaries, courses] = await Promise.all([
+      ctx.db
+        .query("courseGradeSummaries")
+        .withIndex("by_user_active", (q) =>
+          q.eq("userId", userId).eq("active", true),
+        )
+        .collect(),
       ctx.db
         .query(compact ? "courseSummaries" : "courses")
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .collect(),
-      ctx.db
-        .query("coursePrefs")
-        .withIndex("by_user_course", (q) => q.eq("userId", userId))
-        .collect(),
     ]);
-    const prefByCourse = new Map(prefs.map((p) => [p.courseCanvasId, p]));
+
     const activeCourses = courses.filter((c) => c.enrollmentState !== "completed");
-    return await Promise.all(
-      activeCourses.map(async (courseDoc) => {
+    const summaryByCourse = new Map(summaries.map((s) => [s.courseCanvasId, s]));
+    const rows: GradeSummaryRow[] = [];
+    const missingCourses: typeof activeCourses = [];
+
+    for (const courseDoc of activeCourses) {
+      const cached = summaryByCourse.get(courseDoc.canvasId);
+      if (cached !== undefined) {
+        rows.push({
+          courseCanvasId: cached.courseCanvasId,
+          course: cached.course,
+          weighted: cached.weighted,
+          usesWeights: cached.usesWeights,
+          weightedGroupCount: cached.weightedGroupCount,
+          coverage: cached.coverage,
+          pointsSettled: cached.pointsSettled,
+          pointsTotal: cached.pointsTotal,
+          pointsRemaining: cached.pointsRemaining,
+          gradedCount: cached.gradedCount,
+          assignmentCount: cached.assignmentCount,
+          heaviestGroup: cached.heaviestGroup,
+          groupWeights: cached.groupWeights,
+          latestPosted: cached.latestPosted,
+        });
+      } else {
+        missingCourses.push(courseDoc);
+      }
+    }
+
+    if (missingCourses.length === 0) return rows;
+
+    const prefs = await ctx.db
+      .query("coursePrefs")
+      .withIndex("by_user_course", (q) => q.eq("userId", userId))
+      .collect();
+    const prefByCourse = new Map(prefs.map((p) => [p.courseCanvasId, p]));
+    const fallbackRows = await Promise.all(
+      missingCourses.map(async (courseDoc) => {
         const book = await buildGradebook(
           ctx,
           userId,
@@ -405,6 +417,7 @@ export const index = query({
         return summarizeBookToRow(courseDoc.canvasId, book);
       }),
     );
+    return [...rows, ...fallbackRows];
   },
 });
 

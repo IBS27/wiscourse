@@ -1,5 +1,4 @@
 @import "tailwindcss" source("../src");
-@source not "./components/landing";
 
 @keyframes ui-fade-in {
   from { opacity: 0; }

@@ -147,21 +147,23 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
 function matchFolded(query: string, text: string, preSplitTerms?: string[]): Match | null {
   if (query.length === 0) return { score: 0, ranges: [] };
 
-  const contig = matchContiguous(query, text);
-  if (contig !== null) return contig;
-
   const terms = preSplitTerms ?? query.split(/\s+/).filter((t) => t.length > 0);
-  if (terms.length < 2) return subsequence(query, text);
+  const contig = matchContiguous(query, text);
+  if (terms.length < 2) return contig ?? subsequence(query, text);
+  if (contig !== null && contig.score >= PREFIX) return contig;
 
   let score = Infinity;
   const ranges: MatchRange[] = [];
   for (let i = 0; i < terms.length; i++) {
     const m = matchTerm(terms[i], text);
-    if (m === null) return null;
+    if (m === null) return contig;
     if (m.score < score) score = m.score;
     for (let j = 0; j < m.ranges.length; j++) ranges.push(m.ranges[j]);
   }
   const combined: Match = { score, ranges: mergeRanges(ranges) };
+  if (contig !== null) {
+    return contig.score >= combined.score ? contig : combined;
+  }
   // Whole-query fuzzy score is at most FUZZY + 100 = 1100, so it can only beat
   // `combined` if at least one term also fell back to FUZZY (< SUBSTRING).
   if (score < SUBSTRING) {

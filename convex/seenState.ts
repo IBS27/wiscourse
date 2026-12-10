@@ -149,6 +149,7 @@ export const markUnseen = mutation({
       seenAt: number;
       seenVersion?: string;
       remove?: boolean;
+      clearVersion?: boolean;
     }> = [{ kind: args.kind, canvasId: args.canvasId, seenAt: Date.now(), remove: true }];
     if (args.kind === "grade") {
       // Clear the legacy grade version without changing the assignment's recency.
@@ -160,6 +161,12 @@ export const markUnseen = mutation({
         .unique();
       if (assignment?.seenVersion !== undefined) {
         await ctx.db.patch(assignment._id, { seenVersion: undefined });
+        inboxUpdates.push({
+          kind: "assignment",
+          canvasId: args.canvasId,
+          seenAt: assignment.seenAt,
+          clearVersion: true,
+        });
       }
     } else if (args.kind === "assignment" && existing?.seenVersion !== undefined) {
       const grade = await ctx.db

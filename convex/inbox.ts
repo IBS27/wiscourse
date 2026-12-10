@@ -60,14 +60,14 @@ async function loadInboxSeen(
     .unique();
   if (cached !== null) {
     const discussion = new Map<number, boolean>();
-    for (const k in cached.discussion) discussion.set(Number(k), true);
+    for (const e of cached.discussion) discussion.set(e.id, true);
     const assignment = new Map<number, { seenVersion?: string }>();
-    for (const k in cached.assignment) assignment.set(Number(k), {});
+    for (const e of cached.assignment) assignment.set(e.id, { seenVersion: e.seenVersion });
     const grade = new Map<number, { seenVersion?: string }>();
-    for (const k in cached.grade) grade.set(Number(k), { seenVersion: cached.grade[k].seenVersion });
+    for (const e of cached.grade) grade.set(e.id, { seenVersion: e.seenVersion });
     const assignmentChange = new Map<number, { seenVersion?: string }>();
-    for (const k in cached.assignmentChange) {
-      assignmentChange.set(Number(k), { seenVersion: cached.assignmentChange[k].seenVersion });
+    for (const e of cached.assignmentChange) {
+      assignmentChange.set(e.id, { seenVersion: e.seenVersion });
     }
     return { discussion, assignment, grade, assignmentChange };
   }
@@ -109,103 +109,111 @@ async function loadInboxSeen(
 }
 
 async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: number): Promise<FeedItem[]> {
-  // Fast path: 1 compact doc per active course + 1 inboxSeenState doc (~7 docs total).
-  const [snapshots, seenState] = await Promise.all([
+  // Per-course fast path: use materialized courseInboxSnapshots for every active
+  // course that has one, and fall back to source tables only for missing courses.
+  const compact = await compactListsEnabled(ctx);
+  const [snapshots, seenState, activeIds] = await Promise.all([
     ctx.db
       .query("courseInboxSnapshots")
       .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("active", true))
       .collect(),
     loadInboxSeen(ctx, userId, now),
+    activeCourseIds(ctx, userId, compact),
   ]);
 
-  if (snapshots.length > 0) {
-    const annCutoff = now - ANNOUNCEMENT_WINDOW_MS;
-    const gradeCutoff = now - GRADE_WINDOW_MS;
-    const newCutoff = now - NEW_ASSIGNMENT_WINDOW_MS;
-    const changeCutoff = now - 30 * DAY_MS;
-    const items: FeedItem[] = [];
+  const snapshotByCourse = new Map(snapshots.map((s) => [s.courseCanvasId, s]));
+  const items: FeedItem[] = [];
+  const missingIds = new Set<number>();
 
-    for (const snap of snapshots) {
-      const courseCanvasId = snap.courseCanvasId;
-      for (const entry of snap.items) {
-        if (entry.kind === "announcement") {
-          if (entry.at < annCutoff) continue;
-          items.push({
-            key: `announcement:${entry.canvasId}`,
-            type: "announcement",
-            canvasId: entry.canvasId,
-            courseCanvasId,
-            title: entry.title,
-            subtitle: entry.subtitle,
-            at: entry.at,
-            seen: seenState.discussion.has(entry.canvasId),
-            htmlUrl: entry.htmlUrl,
-          });
-        } else if (entry.kind === "grade") {
-          if (entry.at < gradeCutoff) continue;
-          const seenAssign = seenState.assignment.get(entry.canvasId);
-          const version = gradeVersion(entry.at);
-          items.push({
-            key: `grade:${entry.canvasId}`,
-            type: "grade",
-            canvasId: entry.canvasId,
-            courseCanvasId,
-            title: entry.title,
-            subtitle: entry.grade,
-            at: entry.at,
-            seen: (seenState.grade.get(entry.canvasId) ?? seenAssign)?.seenVersion === version,
-            seenVersion: version,
-            htmlUrl: entry.htmlUrl,
-            score: entry.score,
-            grade: entry.grade,
-            pointsPossible: entry.pointsPossible,
-          });
-        } else if (entry.kind === "newAssignment") {
-          if (entry.at < newCutoff) continue;
-          items.push({
-            key: `assignment:${entry.canvasId}`,
-            type: "assignment",
-            canvasId: entry.canvasId,
-            courseCanvasId,
-            title: entry.title,
-            at: entry.at,
-            seen: seenState.assignment.has(entry.canvasId),
-            htmlUrl: entry.htmlUrl,
-            pointsPossible: entry.pointsPossible,
-          });
-        } else {
-          if (entry.at < changeCutoff) continue;
-          items.push({
-            key: `change:${entry.canvasId}:${entry.at}`,
-            type: "change",
-            canvasId: entry.canvasId,
-            courseCanvasId,
-            title: entry.title,
-            subtitle: entry.field === "dueAt" ? "Due date moved" : "Points changed",
-            at: entry.at,
-            seen: Number(seenState.assignmentChange.get(entry.canvasId)?.seenVersion ?? 0) >= entry.at,
-            seenVersion: String(entry.at),
-            htmlUrl: entry.htmlUrl,
-            change: {
-              field: entry.field,
-              before: entry.before,
-              after: entry.after,
-            },
-          });
-        }
+  const annCutoff = now - ANNOUNCEMENT_WINDOW_MS;
+  const gradeCutoff = now - GRADE_WINDOW_MS;
+  const newCutoff = now - NEW_ASSIGNMENT_WINDOW_MS;
+  const changeCutoff = now - 30 * DAY_MS;
+
+  for (const courseCanvasId of activeIds) {
+    const snap = snapshotByCourse.get(courseCanvasId);
+    if (snap === undefined) {
+      missingIds.add(courseCanvasId);
+      continue;
+    }
+    for (const entry of snap.items) {
+      if (entry.kind === "announcement") {
+        if (entry.at < annCutoff) continue;
+        items.push({
+          key: `announcement:${entry.canvasId}`,
+          type: "announcement",
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          subtitle: entry.subtitle,
+          at: entry.at,
+          seen: seenState.discussion.has(entry.canvasId),
+          htmlUrl: entry.htmlUrl,
+        });
+      } else if (entry.kind === "grade") {
+        if (entry.at < gradeCutoff) continue;
+        const seenAssign = seenState.assignment.get(entry.canvasId);
+        const version = gradeVersion(entry.at);
+        items.push({
+          key: `grade:${entry.canvasId}`,
+          type: "grade",
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          subtitle: entry.grade,
+          at: entry.at,
+          seen: (seenState.grade.get(entry.canvasId) ?? seenAssign)?.seenVersion === version,
+          seenVersion: version,
+          htmlUrl: entry.htmlUrl,
+          score: entry.score,
+          grade: entry.grade,
+          pointsPossible: entry.pointsPossible,
+        });
+      } else if (entry.kind === "newAssignment") {
+        if (entry.at < newCutoff) continue;
+        items.push({
+          key: `assignment:${entry.canvasId}`,
+          type: "assignment",
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          at: entry.at,
+          seen: seenState.assignment.has(entry.canvasId),
+          htmlUrl: entry.htmlUrl,
+          pointsPossible: entry.pointsPossible,
+        });
+      } else {
+        if (entry.at < changeCutoff) continue;
+        items.push({
+          key: `change:${entry.canvasId}:${entry.at}`,
+          type: "change",
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          subtitle: entry.field === "dueAt" ? "Due date moved" : "Points changed",
+          at: entry.at,
+          seen: Number(seenState.assignmentChange.get(entry.canvasId)?.seenVersion ?? 0) >= entry.at,
+          seenVersion: String(entry.at),
+          htmlUrl: entry.htmlUrl,
+          change: {
+            field: entry.field,
+            before: entry.before,
+            after: entry.after,
+          },
+        });
       }
     }
+  }
+
+  if (missingIds.size === 0) {
     return items.sort((x, y) => y.at - x.at);
   }
 
-  // Fallback for courses not yet materialized into courseInboxSnapshots.
-  const items: FeedItem[] = [];
-  const compact = await compactListsEnabled(ctx);
+  // Fallback only for active courses not yet materialized into courseInboxSnapshots.
   const discussionTable = compact ? "discussionSummaries" : "discussions";
   const assignmentTable = compact ? "assignmentSummaries" : "assignments";
 
-  const [activeIds, announcements, recentAssignments, gradedAssignments, changes] = await Promise.all([
-    activeCourseIds(ctx, userId, compact),
+  const [announcements, recentAssignments, gradedAssignments, changes] = await Promise.all([
     ctx.db
       .query(discussionTable)
       .withIndex("by_user_announcement_postedAt", (q) =>
@@ -234,19 +242,19 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
   ]);
 
   const visibleAnnouncements = announcements
-    .filter((a) => a.postedAt !== undefined && activeIds.has(a.courseCanvasId))
+    .filter((a) => a.postedAt !== undefined && missingIds.has(a.courseCanvasId))
     .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0) || sourceOrder(a) - sourceOrder(b));
 
-  const courseOrder = new Map([...activeIds].map((id, i) => [id, i]));
+  const courseOrder = new Map([...missingIds].map((id, i) => [id, i]));
   const assignments = [...new Map([...recentAssignments, ...gradedAssignments].map((row) => [row.canvasId, row])).values()]
-    .filter((row) => activeIds.has(row.courseCanvasId))
+    .filter((row) => missingIds.has(row.courseCanvasId))
     .sort((a, b) => courseOrder.get(a.courseCanvasId)! - courseOrder.get(b.courseCanvasId)! ||
       sourceOrder(a) - sourceOrder(b));
 
   const assignmentById = new Map(
     assignments.map((assignment) => [assignment.canvasId, assignment]),
   );
-  const visibleChanges = changes.filter((c) => activeIds.has(c.courseCanvasId));
+  const visibleChanges = changes.filter((c) => missingIds.has(c.courseCanvasId));
   const missingChangeAssignmentIds = [
     ...new Set(
       visibleChanges

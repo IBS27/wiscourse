@@ -6,16 +6,18 @@ import { omit } from "convex-helpers";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { sameValue } from "./equality";
-import { announcementExcerpt } from "./listSummaries";
+import { compactListsEnabled, announcementExcerpt } from "./listSummaries";
 import { latestPosted, summarize, type GradeCourse, type GradeGroup, type GradeRow, type Gradebook } from "./grades";
 import { DAY_MS } from "./time";
 
 const UNGROUPED_CANVAS_ID = 0;
 const UNGROUPED_NAME = "Assignments";
-const MAX_GRADEBOOK_ROWS = 1500;
-const MAX_MODULE_ITEMS = 2500;
+const MAX_GRADEBOOK_ROWS = 1000;
+const MAX_MODULE_ITEMS = 1200;
+const MAX_PROJECTION_BYTES = 512 * 1024;
 const RECENT_FILES_WINDOW_MS = 30 * DAY_MS;
-const INBOX_SEEN_MAX_ENTRIES = 500;
+const INBOX_SEEN_RETENTION_MS = 45 * DAY_MS;
+const INBOX_SEEN_MAX_ENTRIES = 1500;
 
 const NO_SUBMISSION_TYPES = new Set(["none", "on_paper", "not_graded"]);
 
@@ -132,6 +134,11 @@ export async function rebuildCourseModuleTree(
       items: byModule.get(m.canvasId) ?? [],
     }));
 
+  if (JSON.stringify(nextModules).length > MAX_PROJECTION_BYTES) {
+    if (existing) await ctx.db.delete(existing._id);
+    return;
+  }
+
   if (!existing) {
     await ctx.db.insert("courseModuleTrees", {
       userId,
@@ -214,16 +221,10 @@ async function readCourseForProjection(
   ctx: QueryCtx | MutationCtx,
   userId: string,
   courseCanvasId: number,
+  compact: boolean,
 ) {
-  const summary = await ctx.db
-    .query("courseSummaries")
-    .withIndex("by_user_canvasId", (q) =>
-      q.eq("userId", userId).eq("canvasId", courseCanvasId),
-    )
-    .unique();
-  if (summary !== null) return summary;
   return await ctx.db
-    .query("courses")
+    .query(compact ? "courseSummaries" : "courses")
     .withIndex("by_user_canvasId", (q) =>
       q.eq("userId", userId).eq("canvasId", courseCanvasId),
     )
@@ -234,16 +235,10 @@ async function readAssignmentsForCourseProjection(
   ctx: QueryCtx | MutationCtx,
   userId: string,
   courseCanvasId: number,
+  compact: boolean,
 ) {
-  const summaries = await ctx.db
-    .query("assignmentSummaries")
-    .withIndex("by_user_course", (q) =>
-      q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
-    )
-    .collect();
-  if (summaries.length > 0) return summaries;
   return await ctx.db
-    .query("assignments")
+    .query(compact ? "assignmentSummaries" : "assignments")
     .withIndex("by_user_course", (q) =>
       q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
     )
@@ -255,9 +250,10 @@ export async function rebuildCourseGrades(
   userId: string,
   courseCanvasId: number,
 ): Promise<void> {
+  const compact = await compactListsEnabled(ctx);
   const [courseDoc, pref, groupDocs, assignments, existingSummary, existingBook] =
     await Promise.all([
-      readCourseForProjection(ctx, userId, courseCanvasId),
+      readCourseForProjection(ctx, userId, courseCanvasId, compact),
       ctx.db
         .query("coursePrefs")
         .withIndex("by_user_course", (q) =>
@@ -270,7 +266,7 @@ export async function rebuildCourseGrades(
           q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
         )
         .collect(),
-      readAssignmentsForCourseProjection(ctx, userId, courseCanvasId),
+      readAssignmentsForCourseProjection(ctx, userId, courseCanvasId, compact),
       ctx.db
         .query("courseGradeSummaries")
         .withIndex("by_user_course", (q) =>
@@ -404,7 +400,7 @@ export async function rebuildCourseGrades(
     writes.push(ctx.db.replace(existingSummary._id, nextSummary));
   }
 
-  if (assignments.length <= MAX_GRADEBOOK_ROWS) {
+  if (assignments.length <= MAX_GRADEBOOK_ROWS && JSON.stringify(book).length <= MAX_PROJECTION_BYTES) {
     if (!existingBook) {
       writes.push(ctx.db.insert("courseGradebooks", { userId, courseCanvasId, book }));
     } else if (!sameValue(existingBook.book, book)) {
@@ -465,10 +461,12 @@ export async function rebuildCourseHubMeta(
   ctx: MutationCtx,
   userId: string,
   courseCanvasId: number,
+  opts?: { pageSummariesReady?: boolean },
 ): Promise<void> {
   const since = Date.now() - RECENT_FILES_WINDOW_MS;
+  const compact = await compactListsEnabled(ctx);
   const [courseDoc, recent, undated, existing] = await Promise.all([
-    readCourseForProjection(ctx, userId, courseCanvasId),
+    readCourseForProjection(ctx, userId, courseCanvasId, compact),
     ctx.db
       .query("files")
       .withIndex("by_user_course_updatedAt", (q) =>
@@ -509,10 +507,12 @@ export async function rebuildCourseHubMeta(
   }
   recentFiles.sort((a, b) => b.at - a.at || a.canvasId - b.canvasId);
 
+  const pageSummariesReady = opts?.pageSummariesReady ?? existing?.pageSummariesReady;
   const next = {
     userId,
     courseCanvasId,
     active: courseDoc.enrollmentState !== "completed",
+    ...(pageSummariesReady !== undefined ? { pageSummariesReady } : {}),
     recentFiles,
   };
   if (!existing) {
@@ -520,6 +520,26 @@ export async function rebuildCourseHubMeta(
   } else if (!sameValue(omit(existing, ["_id", "_creationTime"]), next)) {
     await ctx.db.replace(existing._id, next);
   }
+}
+
+export async function markCoursePagesSummarized(
+  ctx: MutationCtx,
+  userId: string,
+  courseCanvasId: number,
+): Promise<void> {
+  const existing = await ctx.db
+    .query("courseHubMeta")
+    .withIndex("by_user_course", (q) =>
+      q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
+    )
+    .unique();
+  if (existing !== null) {
+    if (existing.pageSummariesReady !== true) {
+      await ctx.db.patch(existing._id, { pageSummariesReady: true });
+    }
+    return;
+  }
+  await rebuildCourseHubMeta(ctx, userId, courseCanvasId, { pageSummariesReady: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -530,24 +550,16 @@ export async function rebuildCourseInboxSnapshot(
   userId: string,
   courseCanvasId: number,
 ): Promise<void> {
+  const compact = await compactListsEnabled(ctx);
   const [courseDoc, discussions, assignments, changes, existing] = await Promise.all([
-    readCourseForProjection(ctx, userId, courseCanvasId),
-    (async () => {
-      const s = await ctx.db
-        .query("discussionSummaries")
-        .withIndex("by_user_course_announcement_postedAt", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId).eq("isAnnouncement", true),
-        )
-        .collect();
-      if (s.length > 0) return s;
-      return await ctx.db
-        .query("discussions")
-        .withIndex("by_user_course_announcement_postedAt", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId).eq("isAnnouncement", true),
-        )
-        .collect();
-    })(),
-    readAssignmentsForCourseProjection(ctx, userId, courseCanvasId),
+    readCourseForProjection(ctx, userId, courseCanvasId, compact),
+    ctx.db
+      .query(compact ? "discussionSummaries" : "discussions")
+      .withIndex("by_user_course_announcement_postedAt", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", courseCanvasId).eq("isAnnouncement", true),
+      )
+      .collect(),
+    readAssignmentsForCourseProjection(ctx, userId, courseCanvasId, compact),
     ctx.db
       .query("assignmentChanges")
       .withIndex("by_user_changedAt", (q) => q.eq("userId", userId))
@@ -649,6 +661,11 @@ export async function rebuildCourseInboxSnapshot(
 
   items.sort((a, b) => b.at - a.at || a.canvasId - b.canvasId);
 
+  if (JSON.stringify(items).length > MAX_PROJECTION_BYTES) {
+    if (existing) await ctx.db.delete(existing._id);
+    return;
+  }
+
   const next = {
     userId,
     courseCanvasId,
@@ -669,6 +686,26 @@ const INBOX_SEEN_KINDS = new Set(["discussion", "assignment", "grade", "assignme
 
 export function isInboxSeenKind(kind: string): kind is "discussion" | "assignment" | "grade" | "assignmentChange" {
   return INBOX_SEEN_KINDS.has(kind);
+}
+
+function pruneSeenBucket<T extends { id: number; seenAt: number }>(
+  map: ReadonlyMap<number, T>,
+): T[] {
+  let maxSeenAt = 0;
+  for (const entry of map.values()) {
+    if (entry.seenAt > maxSeenAt) maxSeenAt = entry.seenAt;
+  }
+  const cutoff = maxSeenAt - INBOX_SEEN_RETENTION_MS;
+  let kept: T[] = [];
+  for (const entry of map.values()) {
+    if (entry.seenAt >= cutoff) kept.push(entry);
+  }
+  if (kept.length > INBOX_SEEN_MAX_ENTRIES) {
+    kept.sort((a, b) => b.seenAt - a.seenAt || a.id - b.id);
+    kept = kept.slice(0, INBOX_SEEN_MAX_ENTRIES);
+  }
+  kept.sort((a, b) => a.id - b.id);
+  return kept;
 }
 
 async function ensureInboxSeenDoc(ctx: MutationCtx, userId: string): Promise<Doc<"inboxSeenState">> {
@@ -711,13 +748,32 @@ async function ensureInboxSeenDoc(ctx: MutationCtx, userId: string): Promise<Doc
 
   const doc = {
     userId,
-    discussion: Object.fromEntries(discussions.map((r) => [String(r.canvasId), r.seenAt])),
-    assignment: Object.fromEntries(assignments.map((r) => [String(r.canvasId), r.seenAt])),
-    grade: Object.fromEntries(
-      grades.map((r) => [String(r.canvasId), { seenAt: r.seenAt, seenVersion: r.seenVersion }]),
+    discussion: pruneSeenBucket(
+      new Map(discussions.map((r) => [r.canvasId, { id: r.canvasId, seenAt: r.seenAt }])),
     ),
-    assignmentChange: Object.fromEntries(
-      changes.map((r) => [String(r.canvasId), { seenAt: r.seenAt, seenVersion: r.seenVersion }]),
+    assignment: pruneSeenBucket(
+      new Map(
+        assignments.map((r) => [
+          r.canvasId,
+          { id: r.canvasId, seenAt: r.seenAt, ...(r.seenVersion !== undefined ? { seenVersion: r.seenVersion } : {}) },
+        ]),
+      ),
+    ),
+    grade: pruneSeenBucket(
+      new Map(
+        grades.map((r) => [
+          r.canvasId,
+          { id: r.canvasId, seenAt: r.seenAt, ...(r.seenVersion !== undefined ? { seenVersion: r.seenVersion } : {}) },
+        ]),
+      ),
+    ),
+    assignmentChange: pruneSeenBucket(
+      new Map(
+        changes.map((r) => [
+          r.canvasId,
+          { id: r.canvasId, seenAt: r.seenAt, ...(r.seenVersion !== undefined ? { seenVersion: r.seenVersion } : {}) },
+        ]),
+      ),
     ),
   };
   const id = await ctx.db.insert("inboxSeenState", doc);
@@ -733,66 +789,79 @@ export async function syncInboxSeenEntries(
     seenAt: number;
     seenVersion?: string;
     remove?: boolean;
+    clearVersion?: boolean;
   }>,
 ): Promise<void> {
   const relevant = updates.filter((u) => isInboxSeenKind(u.kind));
   if (relevant.length === 0) return;
 
   const doc = await ensureInboxSeenDoc(ctx, userId);
-  const discussion = { ...doc.discussion };
-  const assignment = { ...doc.assignment };
-  const grade = { ...doc.grade };
-  const assignmentChange = { ...doc.assignmentChange };
+  const discussion = new Map(doc.discussion.map((e) => [e.id, e]));
+  const assignment = new Map(doc.assignment.map((e) => [e.id, e]));
+  const grade = new Map(doc.grade.map((e) => [e.id, e]));
+  const assignmentChange = new Map(doc.assignmentChange.map((e) => [e.id, e]));
   let changed = false;
 
   for (const u of relevant) {
-    const key = String(u.canvasId);
     if (u.kind === "discussion") {
       if (u.remove) {
-        if (key in discussion) {
-          delete discussion[key];
+        if (discussion.delete(u.canvasId)) changed = true;
+      } else {
+        const prev = discussion.get(u.canvasId);
+        if (!prev || prev.seenAt !== u.seenAt) {
+          discussion.set(u.canvasId, { id: u.canvasId, seenAt: u.seenAt });
           changed = true;
         }
-      } else if (discussion[key] !== u.seenAt) {
-        discussion[key] = u.seenAt;
-        changed = true;
       }
     } else if (u.kind === "assignment") {
       if (u.remove) {
-        if (key in assignment) {
-          delete assignment[key];
-          changed = true;
-        }
-      } else if (assignment[key] !== u.seenAt) {
-        assignment[key] = u.seenAt;
-        changed = true;
-      }
-    } else if (u.kind === "grade") {
-      if (u.remove) {
-        if (key in grade) {
-          delete grade[key];
+        if (assignment.delete(u.canvasId)) changed = true;
+      } else if (u.clearVersion) {
+        const prev = assignment.get(u.canvasId);
+        if (prev && prev.seenVersion !== undefined) {
+          assignment.set(u.canvasId, { id: prev.id, seenAt: prev.seenAt });
           changed = true;
         }
       } else {
-        const prev = grade[key];
+        const prev = assignment.get(u.canvasId);
+        const nextVersion = u.seenVersion ?? prev?.seenVersion;
+        if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== nextVersion) {
+          assignment.set(u.canvasId, {
+            id: u.canvasId,
+            seenAt: u.seenAt,
+            ...(nextVersion !== undefined ? { seenVersion: nextVersion } : {}),
+          });
+          changed = true;
+        }
+      }
+    } else if (u.kind === "grade") {
+      if (u.remove) {
+        if (grade.delete(u.canvasId)) changed = true;
+      } else {
+        const prev = grade.get(u.canvasId);
         if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== u.seenVersion) {
-          grade[key] = { seenAt: u.seenAt, seenVersion: u.seenVersion };
+          grade.set(u.canvasId, {
+            id: u.canvasId,
+            seenAt: u.seenAt,
+            ...(u.seenVersion !== undefined ? { seenVersion: u.seenVersion } : {}),
+          });
           changed = true;
         }
       }
     } else if (u.kind === "assignmentChange") {
       if (u.remove) {
-        if (key in assignmentChange) {
-          delete assignmentChange[key];
-          changed = true;
-        }
+        if (assignmentChange.delete(u.canvasId)) changed = true;
       } else {
-        const prev = assignmentChange[key];
+        const prev = assignmentChange.get(u.canvasId);
         const nextVersion = String(
           Math.max(Number(prev?.seenVersion ?? 0), Number(u.seenVersion ?? 0)),
         );
         if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== nextVersion) {
-          assignmentChange[key] = { seenAt: u.seenAt, seenVersion: nextVersion };
+          assignmentChange.set(u.canvasId, {
+            id: u.canvasId,
+            seenAt: u.seenAt,
+            seenVersion: nextVersion,
+          });
           changed = true;
         }
       }
@@ -800,7 +869,12 @@ export async function syncInboxSeenEntries(
   }
 
   if (changed) {
-    await ctx.db.patch(doc._id, { discussion, assignment, grade, assignmentChange });
+    await ctx.db.patch(doc._id, {
+      discussion: pruneSeenBucket(discussion),
+      assignment: pruneSeenBucket(assignment),
+      grade: pruneSeenBucket(grade),
+      assignmentChange: pruneSeenBucket(assignmentChange),
+    });
   }
 }
 
@@ -840,39 +914,22 @@ export async function rebuildCourseTodoSnapshot(
   userId: string,
   courseCanvasId: number,
 ): Promise<void> {
+  const compact = await compactListsEnabled(ctx);
   const [courseDoc, assignments, quizzes, discussions, existing] = await Promise.all([
-    readCourseForProjection(ctx, userId, courseCanvasId),
-    readAssignmentsForCourseProjection(ctx, userId, courseCanvasId),
-    (async () => {
-      const s = await ctx.db
-        .query("quizSummaries")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
-        )
-        .collect();
-      if (s.length > 0) return s;
-      return await ctx.db
-        .query("quizzes")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
-        )
-        .collect();
-    })(),
-    (async () => {
-      const s = await ctx.db
-        .query("discussionSummaries")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
-        )
-        .collect();
-      if (s.length > 0) return s;
-      return await ctx.db
-        .query("discussions")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
-        )
-        .collect();
-    })(),
+    readCourseForProjection(ctx, userId, courseCanvasId, compact),
+    readAssignmentsForCourseProjection(ctx, userId, courseCanvasId, compact),
+    ctx.db
+      .query(compact ? "quizSummaries" : "quizzes")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
+      )
+      .collect(),
+    ctx.db
+      .query(compact ? "discussionSummaries" : "discussions")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
+      )
+      .collect(),
     ctx.db
       .query("courseTodoSnapshots")
       .withIndex("by_user_course", (q) =>
@@ -928,6 +985,11 @@ export async function rebuildCourseTodoSnapshot(
   }
 
   items.sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || a.canvasId - b.canvasId);
+
+  if (JSON.stringify(items).length > MAX_PROJECTION_BYTES) {
+    if (existing) await ctx.db.delete(existing._id);
+    return;
+  }
 
   const next = {
     userId,

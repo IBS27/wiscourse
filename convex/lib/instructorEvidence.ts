@@ -81,6 +81,21 @@ function buildStaffIndex(staff: StaffMember[]): StaffIndexEntry[] {
   return out;
 }
 
+function isWsCode(c: number): boolean {
+  if (c <= 32) return c === 32 || (c >= 9 && c <= 13);
+  return (
+    c === 0x00a0 ||
+    c === 0xfeff ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000
+  );
+}
+
 function readNextNonEmptyLines(text: string, fromPos: number, maxCount: number): string[] {
   const len = text.length;
   const out: string[] = [];
@@ -90,8 +105,8 @@ function readNextNonEmptyLines(text: string, fromPos: number, maxCount: number):
     const lineEnd = nl === -1 ? len : nl;
     let s = pos;
     let e = lineEnd;
-    while (s < e && text.charCodeAt(s) <= 32) s++;
-    while (e > s && text.charCodeAt(e - 1) <= 32) e--;
+    while (s < e && isWsCode(text.charCodeAt(s))) s++;
+    while (e > s && isWsCode(text.charCodeAt(e - 1))) e--;
     if (e > s) out.push(text.slice(s, e));
     pos = nl === -1 ? len : nl + 1;
   }
@@ -118,8 +133,8 @@ export function identifyInstructors(
 
     let s = pos;
     let e = lineEnd;
-    while (s < e && text.charCodeAt(s) <= 32) s++;
-    while (e > s && text.charCodeAt(e - 1) <= 32) e--;
+    while (s < e && isWsCode(text.charCodeAt(s))) s++;
+    while (e > s && isWsCode(text.charCodeAt(e - 1))) e--;
     pos = nextPos;
     if (s >= e) continue;
 

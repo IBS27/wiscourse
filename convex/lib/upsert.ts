@@ -91,21 +91,22 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
 
   let existingMap = options?.existingByCanvasId;
   let loadedCourseRows: Doc<T>[] | undefined;
-  let manifestDoc: Doc<"syncManifests"> | null = null;
-  let manifestEntries: Record<string, string> | undefined;
+  let manifestDocs: Doc<"syncManifests">[] | null = null;
+  let manifestEntries: Map<number, string> | undefined;
   let candidateRows: ReadonlyArray<UpsertRow<T>> = rows;
   let manifestDeleteIds: number[] | undefined;
 
-  // 1-doc manifest fast path: skip scanning full HTML documents on unchanged replays/prunes.
+  // Sharded manifest fast path (1 doc for <2000 rows): skip scanning full HTML documents on unchanged replays/prunes.
   if (existingMap === undefined && manifestCourseId !== undefined) {
-    manifestDoc = await loadSyncManifest(ctx, userId, table, manifestCourseId);
-    if (manifestDoc !== null) {
-      manifestEntries = { ...manifestDoc.entries };
+    const loadedManifest = await loadSyncManifest(ctx, userId, table, manifestCourseId);
+    if (loadedManifest !== null) {
+      manifestDocs = loadedManifest.docs;
+      manifestEntries = loadedManifest.entries;
       const dirty: UpsertRow<T>[] = [];
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const canvasId = (row as unknown as SyncedDoc).canvasId;
-        const stored = manifestEntries[String(canvasId)];
+        const stored = manifestEntries.get(canvasId);
         if (!incomingMatchesManifest(table, stored, row as Record<string, unknown>)) {
           dirty.push(row);
         }
@@ -120,9 +121,8 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
           keep.add(r.canvasId as number);
         }
         manifestDeleteIds = [];
-        for (const key in manifestEntries) {
-          if (options.pruneNonAnnouncements && manifestEntries[key].startsWith("A:")) continue;
-          const id = Number(key);
+        for (const [id, hash] of manifestEntries) {
+          if (options.pruneNonAnnouncements && hash.startsWith("A:")) continue;
           if (!keep.has(id)) manifestDeleteIds.push(id);
         }
       }
@@ -196,19 +196,19 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
       existingMap = new Map();
     }
 
-    // Seed manifest entries from the full course/user scan so all future syncs hit the 1-doc fast path.
+    // Seed manifest entries from the full course/user scan so all future syncs hit the fast path.
     if (loadedCourseRows !== undefined && manifestCourseId !== undefined) {
-      manifestEntries = {};
+      manifestEntries = new Map();
       for (const r of loadedCourseRows) {
         const rec = r as Record<string, unknown>;
-        manifestEntries[String(rec.canvasId as number)] = computeManifestEntry(table, rec);
+        manifestEntries.set(rec.canvasId as number, computeManifestEntry(table, rec));
       }
     }
   }
 
   const changedCanvasIds: number[] = [];
   const postWrites: Array<Promise<void>> = [];
-  let manifestDirty = manifestDoc === null && manifestEntries !== undefined;
+  let manifestDirty = manifestDocs === null && manifestEntries !== undefined;
 
   for (let rIdx = 0; rIdx < candidateRows.length; rIdx++) {
     const row = candidateRows[rIdx];
@@ -261,9 +261,8 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
     }
     if (manifestEntries !== undefined) {
       const nextHash = computeManifestEntry(table, fields);
-      const key = String(canvasId);
-      if (manifestEntries[key] !== nextHash) {
-        manifestEntries[key] = nextHash;
+      if (manifestEntries.get(canvasId) !== nextHash) {
+        manifestEntries.set(canvasId, nextHash);
         manifestDirty = true;
       }
     }
@@ -306,7 +305,7 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
       manifestDeleteIds.map(async (canvasId) => {
         const row = existingMap!.get(canvasId);
         if (manifestEntries !== undefined) {
-          delete manifestEntries[String(canvasId)];
+          manifestEntries.delete(canvasId);
           manifestDirty = true;
         }
         if (!row) return;
@@ -341,7 +340,7 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
           const canvasId = (row as unknown as SyncedDoc).canvasId;
           deleted.push(canvasId);
           if (manifestEntries !== undefined) {
-            delete manifestEntries[String(canvasId)];
+            manifestEntries.delete(canvasId);
             manifestDirty = true;
           }
           const tasks: Array<Promise<unknown>> = [
@@ -362,9 +361,9 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
   const finalTasks: Array<Promise<unknown>> = [];
   if (manifestDirty && manifestEntries !== undefined && manifestCourseId !== undefined) {
     // Only write manifest if something actually changed or it is being created on a non-empty initial write.
-    if (manifestDoc !== null || changedCanvasIds.length > 0 || deleted.length > 0) {
+    if (manifestDocs !== null || changedCanvasIds.length > 0 || deleted.length > 0) {
       finalTasks.push(
-        saveSyncManifest(ctx, manifestDoc, userId, table, manifestCourseId, manifestEntries),
+        saveSyncManifest(ctx, manifestDocs ?? [], userId, table, manifestCourseId, manifestEntries),
       );
     }
   }

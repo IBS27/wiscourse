@@ -43,17 +43,18 @@ export const announcements = query({
     const courseCanvasId = args.courseCanvasId;
     const compact = await compactListsEnabled(ctx);
     const courseTable = compact ? "courseSummaries" : "courses";
-    const [summaryRows, courses] = await Promise.all([
+    const discussionTable = compact ? "discussionSummaries" : "discussions";
+    const [rows, courses] = await Promise.all([
       courseCanvasId === undefined
         ? ctx.db
-            .query("discussionSummaries")
+            .query(discussionTable)
             .withIndex("by_user_announcement_postedAt", (q) =>
               q.eq("userId", identity.subject).eq("isAnnouncement", true),
             )
             .order("desc")
             .take(limit)
         : ctx.db
-            .query("discussionSummaries")
+            .query(discussionTable)
             .withIndex("by_user_course_announcement_postedAt", (q) =>
               q
                 .eq("userId", identity.subject)
@@ -79,53 +80,9 @@ export const announcements = query({
     ]);
     const courseNames = new Map(courses.map((c) => [c.canvasId, c.name]));
 
-    if (summaryRows.length > 0) {
-      return summaryRows.map((row) => ({
-        _id: row.sourceId,
-        _creationTime: row.sourceCreatedAt,
-        userId: row.userId,
-        courseCanvasId: row.courseCanvasId,
-        canvasId: row.canvasId,
-        title: row.title,
-        isAnnouncement: row.isAnnouncement,
-        postedAt: row.postedAt,
-        lastReplyAt: row.lastReplyAt,
-        dueAt: row.dueAt,
-        assignmentCanvasId: row.assignmentCanvasId,
-        authorName: row.authorName,
-        unreadCount: row.unreadCount,
-        readState: row.readState,
-        locked: row.locked,
-        pinned: row.pinned,
-        htmlUrl: row.htmlUrl,
-        excerpt: row.excerpt,
-        courseName: courseNames.get(row.courseCanvasId) ?? "Unknown course",
-      }));
-    }
-
-    const fallbackRows =
-      courseCanvasId === undefined
-        ? await ctx.db
-            .query("discussions")
-            .withIndex("by_user_announcement_postedAt", (q) =>
-              q.eq("userId", identity.subject).eq("isAnnouncement", true),
-            )
-            .order("desc")
-            .take(limit)
-        : await ctx.db
-            .query("discussions")
-            .withIndex("by_user_course_announcement_postedAt", (q) =>
-              q
-                .eq("userId", identity.subject)
-                .eq("courseCanvasId", courseCanvasId)
-                .eq("isAnnouncement", true),
-            )
-            .order("desc")
-            .take(limit);
-
-    return fallbackRows.map((row) => ({
-      _id: row._id,
-      _creationTime: row._creationTime,
+    return rows.map((row) => ({
+      _id: "sourceId" in row ? row.sourceId : row._id,
+      _creationTime: "sourceCreatedAt" in row ? row.sourceCreatedAt : row._creationTime,
       userId: row.userId,
       courseCanvasId: row.courseCanvasId,
       canvasId: row.canvasId,
@@ -141,7 +98,7 @@ export const announcements = query({
       locked: row.locked,
       pinned: row.pinned,
       htmlUrl: row.htmlUrl,
-      excerpt: announcementExcerpt(row.message),
+      excerpt: "sourceId" in row ? row.excerpt : announcementExcerpt(row.message),
       courseName: courseNames.get(row.courseCanvasId) ?? "Unknown course",
     }));
   },
@@ -156,22 +113,9 @@ export const listByCourse = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
-    const summaries = await ctx.db
-      .query("discussionSummaries")
-      .withIndex("by_user_course", (q) =>
-        q
-          .eq("userId", identity.subject)
-          .eq("courseCanvasId", args.courseCanvasId),
-      )
-      .collect();
-    if (summaries.length > 0) {
-      return summaries.sort((a, b) => {
-        const pinned = Number(b.pinned ?? false) - Number(a.pinned ?? false);
-        return pinned !== 0 ? pinned : activityAt(b) - activityAt(a);
-      });
-    }
+    const compact = await compactListsEnabled(ctx);
     const rows = await ctx.db
-      .query("discussions")
+      .query(compact ? "discussionSummaries" : "discussions")
       .withIndex("by_user_course", (q) =>
         q
           .eq("userId", identity.subject)

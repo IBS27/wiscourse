@@ -7,6 +7,7 @@ import { requireUserId } from "./lib/auth";
 import { parseSyllabusFacts } from "./lib/syllabusFacts";
 import { getSeenByIds } from "./seenState";
 import { DAY_MS } from "./lib/time";
+import { bumpIcsRevision } from "./lib/projections";
 
 const FRESH_FILE_WINDOW_MS = 14 * DAY_MS;
 
@@ -140,7 +141,6 @@ export const hub = query({
       ),
       currentScore: v.optional(v.number()),
       currentGrade: v.optional(v.string()),
-      unreadModules: v.boolean(),
       newFiles: v.number(),
     }),
     v.null(),
@@ -177,7 +177,6 @@ export const hub = query({
         if (!seenFiles.has(canvasId)) newFiles++;
       }
       return {
-        unreadModules: false,
         newFiles,
         gradedCount: gradeSummary.gradedCount,
         assignmentCount: gradeSummary.assignmentCount,
@@ -249,7 +248,6 @@ export const hub = query({
     }
 
     return {
-      unreadModules: false,
       newFiles,
       gradedCount: assignments.filter(
         (assignment) => assignment.submission?.postedAt !== undefined,
@@ -292,6 +290,9 @@ export async function patchCoursePrefs(
     .unique();
   if (existing) await ctx.db.patch(existing._id, patch);
   else await ctx.db.insert("coursePrefs", { userId, courseCanvasId, ...patch });
+  if (rest.hidden !== undefined || rest.nickname !== undefined) {
+    await bumpIcsRevision(ctx, userId);
+  }
 }
 
 export const setPrefs = mutation({

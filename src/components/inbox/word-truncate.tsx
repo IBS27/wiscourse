@@ -38,7 +38,7 @@ function fitWords(text: string, width: number, font: string, fontSizePx: number)
 // create 150 observers or interleave synchronous layout reads with React writes.
 interface Entry {
   text: string;
-  lastShown: string;
+  lastShown: string | null;
   apply: (value: string) => void;
 }
 
@@ -64,18 +64,22 @@ function scheduleFlush() {
       const entry = entries.get(el);
       if (!entry) continue;
       const width = el.clientWidth;
-      if (width <= 0) continue;
-      const cls = el.className;
-      let styleInfo = fontByClass.get(cls);
-      if (styleInfo === undefined) {
-        const s = getComputedStyle(el);
-        styleInfo = {
-          font: `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`,
-          sizePx: parseFloat(s.fontSize) || 13,
-        };
-        fontByClass.set(cls, styleInfo);
+      let next: string;
+      if (width <= 0) {
+        next = entry.text;
+      } else {
+        const cls = el.className;
+        let styleInfo = fontByClass.get(cls);
+        if (styleInfo === undefined) {
+          const s = getComputedStyle(el);
+          styleInfo = {
+            font: `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`,
+            sizePx: parseFloat(s.fontSize) || 13,
+          };
+          fontByClass.set(cls, styleInfo);
+        }
+        next = fitWords(entry.text, width, styleInfo.font, styleInfo.sizePx);
       }
-      const next = fitWords(entry.text, width, styleInfo.font, styleInfo.sizePx);
       if (next !== entry.lastShown) {
         entry.lastShown = next;
         measurements.push({ entry, next });
@@ -129,7 +133,7 @@ export const WordTruncate = memo(function WordTruncate({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    entries.set(el, { text, lastShown: text, apply: setShown });
+    entries.set(el, { text, lastShown: null, apply: setShown });
     dirty.add(el);
     const obs = getObserver();
     obs?.observe(el);

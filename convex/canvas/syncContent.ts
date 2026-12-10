@@ -299,15 +299,6 @@ async function syncPages(
 
 const LINK_ATTR_RE = /(?:href|src|data-api-endpoint)\s*=\s*["']([^"']+)["']/gi;
 
-function extractOrigin(base: string): string {
-  const proto = base.indexOf("://");
-  if (proto !== -1) {
-    const slash = base.indexOf("/", proto + 3);
-    return slash === -1 ? base : base.slice(0, slash);
-  }
-  return new URL(base).origin;
-}
-
 function parseFileId(path: string, start: number): number {
   const len = path.length;
   if (start >= len) return -1;
@@ -333,7 +324,7 @@ export function courseContentLinks(
 ): { pages: Set<string>; files: Set<number> } {
   const pages = new Set<string>();
   const files = new Set<number>();
-  const origin = extractOrigin(base);
+  const origin = new URL(base).origin;
   const originLen = origin.length;
   const coursePagesPrefix = `/courses/${courseId}/pages/`;
   const courseFilesPrefix = `/courses/${courseId}/files/`;
@@ -347,22 +338,20 @@ export function courseContentLinks(
     if (c0 === 35) continue; // '#'
 
     let path: string | undefined;
-    if (raw.startsWith("https://") || raw.startsWith("http://")) {
-      if (!raw.startsWith(origin)) continue;
-      if (raw.length > originLen) {
-        const next = raw.charCodeAt(originLen);
-        if (next !== 47 && next !== 63 && next !== 35) continue;
-      }
-      if (raw.indexOf("/.", originLen) === -1) {
-        if (raw.indexOf("/pages/", originLen) === -1 && raw.indexOf("/files/", originLen) === -1) {
-          continue;
+    if (raw.startsWith(origin)) {
+      const boundary = raw.length === originLen ? 47 : raw.charCodeAt(originLen);
+      if (boundary === 47 || boundary === 63 || boundary === 35) {
+        if (raw.indexOf("/.", originLen) === -1) {
+          if (raw.indexOf("/pages/", originLen) === -1 && raw.indexOf("/files/", originLen) === -1) {
+            continue;
+          }
+          let end = raw.length;
+          const q = raw.indexOf("?", originLen);
+          if (q !== -1 && q < end) end = q;
+          const h = raw.indexOf("#", originLen);
+          if (h !== -1 && h < end) end = h;
+          path = raw.slice(originLen, end);
         }
-        let end = raw.length;
-        const q = raw.indexOf("?", originLen);
-        if (q !== -1 && q < end) end = q;
-        const h = raw.indexOf("#", originLen);
-        if (h !== -1 && h < end) end = h;
-        path = raw.slice(originLen, end);
       }
     } else if (c0 === 47 && (raw.length === 1 || raw.charCodeAt(1) !== 47)) {
       if (raw.indexOf("/.") === -1) {
@@ -381,6 +370,10 @@ export function courseContentLinks(
       raw.startsWith("data:")
     ) {
       continue;
+    } else if (raw.indexOf("/pages/") === -1 && raw.indexOf("/files/") === -1 && raw.indexOf("/.") === -1) {
+      // Relative or cross-origin URL without pages/files/dot-segments cannot match course pages or files
+      // unless it's a relative slug like `foo` under `/courses/:id/pages/` (handled by URL fallback below).
+      if (raw.includes("://") || raw.startsWith("//")) continue;
     }
 
     if (path === undefined) {

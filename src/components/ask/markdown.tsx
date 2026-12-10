@@ -4,6 +4,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { EXTERNAL_LINK, INTERNAL_LINK, PROSE } from "@/lib/prose";
 import { cn } from "@/lib/utils";
+import { splitMarkdownBlocks } from "./markdown-blocks";
 
 function Anchor({ href, children }: { href?: string; children?: React.ReactNode }) {
   const navigate = useNavigate();
@@ -43,46 +44,6 @@ const components: Components = {
 };
 
 const REMARK_PLUGINS = [remarkGfm];
-
-/**
- * Splits markdown into independent top-level blocks on blank lines while
- * keeping fenced code blocks (` ``` ` / `~~~`) and reference link definitions
- * intact. During streaming, completed blocks stay referentially identical so
- * `MarkdownBlock` skips re-parsing everything except the active trailing block.
- */
-function splitMarkdownBlocks(text: string): string[] {
-  // Reference-style link definitions `[id]: url` can span blocks; parse whole doc if present.
-  if (/^\[[^\]]+\]:\s+\S/m.test(text)) return [text];
-  const lines = text.split("\n");
-  const blocks: string[] = [];
-  let buf: string[] = [];
-  let fence: string | null = null;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trimStart();
-    if (fence === null) {
-      if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-        fence = trimmed.slice(0, 3);
-        buf.push(line);
-      } else if (trimmed === "") {
-        if (buf.length > 0) {
-          blocks.push(buf.join("\n"));
-          buf = [];
-        }
-      } else {
-        buf.push(line);
-      }
-    } else {
-      buf.push(line);
-      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === "") {
-        fence = null;
-      }
-    }
-  }
-  if (buf.length > 0) blocks.push(buf.join("\n"));
-  return blocks;
-}
 
 const MarkdownBlock = memo(function MarkdownBlock({ block }: { block: string }) {
   return (

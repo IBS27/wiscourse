@@ -236,37 +236,98 @@ export function submissionMatchesManifest(
   return commentsHash === storedComments;
 }
 
+const MAX_MANIFEST_CHUNK_ENTRIES = 2000;
+
+export interface LoadedSyncManifest {
+  docs: Doc<"syncManifests">[];
+  entries: Map<number, string>;
+}
+
 export async function loadSyncManifest(
   ctx: MutationCtx,
   userId: string,
   table: TableNames,
   courseCanvasId: number,
-) {
-  return await ctx.db
+): Promise<LoadedSyncManifest | null> {
+  const docs = await ctx.db
     .query("syncManifests")
     .withIndex("by_user_table_course", (q) =>
       q.eq("userId", userId).eq("table", table).eq("courseCanvasId", courseCanvasId),
     )
-    .unique();
+    .collect();
+  if (docs.length === 0) return null;
+  docs.sort((a, b) => a.chunk - b.chunk);
+  const entries = new Map<number, string>();
+  for (const doc of docs) {
+    for (let i = 0; i < doc.entries.length; i++) {
+      const e = doc.entries[i];
+      entries.set(e.id, e.hash);
+    }
+  }
+  return { docs, entries };
 }
 
 export async function saveSyncManifest(
   ctx: MutationCtx,
-  existing: Doc<"syncManifests"> | null,
+  existingDocs: ReadonlyArray<Doc<"syncManifests">>,
   userId: string,
   table: TableNames,
   courseCanvasId: number,
-  entries: Record<string, string>,
+  entries: ReadonlyMap<number, string>,
 ): Promise<void> {
-  if (existing !== null) {
-    await ctx.db.patch(existing._id, { entries });
-  } else {
-    await ctx.db.insert("syncManifests", {
-      userId,
-      table,
-      courseCanvasId,
-      entries,
-    });
+  const flat: Array<{ id: number; hash: string }> = [];
+  for (const [id, hash] of entries) {
+    flat.push({ id, hash });
+  }
+  const chunkCount = Math.max(1, Math.ceil(flat.length / MAX_MANIFEST_CHUNK_ENTRIES));
+  const writes: Array<Promise<unknown>> = [];
+  for (let c = 0; c < chunkCount; c++) {
+    const slice = flat.slice(c * MAX_MANIFEST_CHUNK_ENTRIES, (c + 1) * MAX_MANIFEST_CHUNK_ENTRIES);
+    const existing = existingDocs[c];
+    if (existing !== undefined) {
+      writes.push(ctx.db.patch(existing._id, { chunk: c, entries: slice }));
+    } else {
+      writes.push(
+        ctx.db.insert("syncManifests", {
+          userId,
+          table,
+          courseCanvasId,
+          chunk: c,
+          entries: slice,
+        }),
+      );
+    }
+  }
+  for (let c = chunkCount; c < existingDocs.length; c++) {
+    writes.push(ctx.db.delete(existingDocs[c]._id));
+  }
+  if (writes.length > 0) await Promise.all(writes);
+}
+
+export async function patchManifestRows(
+  ctx: MutationCtx,
+  userId: string,
+  table: TableNames,
+  courseCanvasId: number,
+  updates: ReadonlyArray<{ canvasId: number; row: Record<string, unknown> | null }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const loaded = await loadSyncManifest(ctx, userId, table, courseCanvasId);
+  if (loaded === null) return;
+  let dirty = false;
+  for (const u of updates) {
+    if (u.row === null) {
+      if (loaded.entries.delete(u.canvasId)) dirty = true;
+    } else {
+      const entry = computeManifestEntry(table, u.row);
+      if (loaded.entries.get(u.canvasId) !== entry) {
+        loaded.entries.set(u.canvasId, entry);
+        dirty = true;
+      }
+    }
+  }
+  if (dirty) {
+    await saveSyncManifest(ctx, loaded.docs, userId, table, courseCanvasId, loaded.entries);
   }
 }
 
@@ -278,17 +339,5 @@ export async function patchManifestRow(
   canvasId: number,
   row: Record<string, unknown> | null,
 ): Promise<void> {
-  const existing = await loadSyncManifest(ctx, userId, table, courseCanvasId);
-  if (existing === null) return;
-  const key = String(canvasId);
-  const nextEntries = { ...existing.entries };
-  if (row === null) {
-    if (!(key in nextEntries)) return;
-    delete nextEntries[key];
-  } else {
-    const entry = computeManifestEntry(table, row);
-    if (nextEntries[key] === entry) return;
-    nextEntries[key] = entry;
-  }
-  await ctx.db.patch(existing._id, { entries: nextEntries });
+  await patchManifestRows(ctx, userId, table, courseCanvasId, [{ canvasId, row }]);
 }

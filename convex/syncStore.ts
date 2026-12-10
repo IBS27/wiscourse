@@ -402,7 +402,7 @@ export const applySubmissionUpdates = internalMutation({
       .collect();
     const entryById = new Map<number, string>();
     for (const m of manifests) {
-      for (const k in m.entries) entryById.set(Number(k), m.entries[k]);
+      for (const e of m.entries) entryById.set(e.id, e.hash);
     }
     const dirtyCourses = new Set<number>();
     for (const update of args.updates) {
@@ -496,7 +496,10 @@ export const upsertCalendarEvents = internalMutation({
       ...event,
       source: "canvas" as const,
     }));
-    await upsertByCanvasId(ctx, "calendarEvents", args.userId, rows);
+    const res = await upsertByCanvasId(ctx, "calendarEvents", args.userId, rows);
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await bumpIcsRevision(ctx, args.userId);
+    }
     return null;
   },
 });

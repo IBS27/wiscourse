@@ -38,6 +38,21 @@ function cleanLine(raw: string): string {
   return MULTI_WS.test(trimmed) ? trimmed.replace(/\s+/g, " ") : trimmed;
 }
 
+function isWsCode(c: number): boolean {
+  if (c <= 32) return c === 32 || (c >= 9 && c <= 13);
+  return (
+    c === 0x00a0 ||
+    c === 0xfeff ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000
+  );
+}
+
 function hasDigit(s: string): boolean {
   for (let k = 0; k < s.length; k++) {
     const ch = s.charCodeAt(k);
@@ -106,16 +121,19 @@ export function parseSyllabusFacts(syllabusBody: string | undefined): SyllabusFa
   let done = false;
 
   const processRawLine = (raw: string) => {
-    // Fast trim bounds without allocating
+    // Fast trim bounds without allocating (handles ASCII + Unicode \s including U+00A0).
     let s = 0;
     let e = raw.length;
-    while (s < e && raw.charCodeAt(s) <= 32) s++;
-    while (e > s && raw.charCodeAt(e - 1) <= 32) e--;
+    while (s < e && isWsCode(raw.charCodeAt(s))) s++;
+    while (e > s && isWsCode(raw.charCodeAt(e - 1))) e--;
     if (s >= e) return;
 
     const needsPending = pendingMeets || pendingLocation || pendingOfficeHours || pendingTextbook;
-    const c0 = raw.charCodeAt(s) | 32;
+    const firstCode = raw.charCodeAt(s);
+    const startsWithEntity = firstCode === 38; // '&' e.g. &nbsp;Office Hours:
+    const c0 = firstCode | 32;
     const maybeLabel =
+      startsWithEntity ||
       (labeledMeets === undefined && patternMeets === undefined && (c0 === 109 || c0 === 99 || c0 === 108)) ||
       (location === undefined && (c0 === 108 || c0 === 99 || c0 === 114)) ||
       (officeHours === undefined && c0 === 111) ||
@@ -203,7 +221,17 @@ export function parseSyllabusFacts(syllabusBody: string | undefined): SyllabusFa
 
   const flush = () => {
     if (cur.length > 0) {
-      processRawLine(cur);
+      if (cur.indexOf("\n") === -1) {
+        processRawLine(cur);
+      } else {
+        let pos = 0;
+        while (pos < cur.length && !done) {
+          const nl = cur.indexOf("\n", pos);
+          const end = nl === -1 ? cur.length : nl;
+          if (end > pos) processRawLine(cur.slice(pos, end));
+          pos = nl === -1 ? cur.length : nl + 1;
+        }
+      }
       cur = "";
     }
     prevSpace = true;
