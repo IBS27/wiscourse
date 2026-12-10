@@ -13,20 +13,20 @@ export const listByCourse = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
 
-    const [modules, items] = [
-      await ctx.db
+    const [modules, items] = await Promise.all([
+      ctx.db
         .query("modules")
         .withIndex("by_user_course", (q) =>
           q.eq("userId", identity.subject).eq("courseCanvasId", args.courseCanvasId),
         )
         .collect(),
-      await ctx.db
+      ctx.db
         .query("moduleItems")
         .withIndex("by_user_course", (q) =>
           q.eq("userId", identity.subject).eq("courseCanvasId", args.courseCanvasId),
         )
         .collect(),
-    ];
+    ]);
 
     const byModule = new Map<number, Doc<"moduleItems">[]>();
     for (const item of items) {

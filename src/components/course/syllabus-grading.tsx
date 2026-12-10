@@ -4,7 +4,7 @@
  * Only shown when the course actually grades by weighted groups.
  */
 
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 
 export function SyllabusGrading({ canvasId }: { canvasId: number }) {

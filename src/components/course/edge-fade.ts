@@ -17,34 +17,49 @@ export function useEdgeFade<T extends HTMLElement>(
   useEffect(() => {
     const el = ref.current;
     if (el === null) return;
+    let frame: number | null = null;
     const update = () => {
+      // Phase 1: all layout reads before any DOM mutations to avoid forced reflow.
       const max = el.scrollWidth - el.clientWidth;
-      el.dataset.fadeStart = String(el.scrollLeft > 1);
-      el.dataset.fadeEnd = String(el.scrollLeft < max - 1);
+      const scrollLeft = el.scrollLeft;
+      const fadeStart = String(scrollLeft > 1);
+      const fadeEnd = String(scrollLeft < max - 1);
       const row = el.getBoundingClientRect();
+      const lead = row.left + leadInset;
+      const trail = row.right - trailInset;
       let start = 0;
       let end = 0;
-      for (const child of el.children) {
-        const box = child.getBoundingClientRect();
-        const lead = row.left + leadInset;
-        const trail = row.right - trailInset;
+      const children = el.children;
+      for (let i = 0; i < children.length; i++) {
+        const box = children[i].getBoundingClientRect();
         if (box.left < lead - 1 && box.right > row.left) start = Math.max(start, box.right - row.left);
         if (box.right > trail + 1 && box.left < row.right) end = Math.max(end, row.right - box.left);
       }
+      // Phase 2: DOM writes.
+      if (el.dataset.fadeStart !== fadeStart) el.dataset.fadeStart = fadeStart;
+      if (el.dataset.fadeEnd !== fadeEnd) el.dataset.fadeEnd = fadeEnd;
       // Past the child into the gap, so the cover's fade never touches it.
       el.parentElement?.style.setProperty("--cover-start", `${start && start + 14}px`);
       // The trailing edge lets the next tab peek under a short fade, so the
       // row reads as "more this way" instead of ending at a lone chevron.
       el.parentElement?.style.setProperty("--cover-end", `${end && Math.min(end + 14, 56)}px`);
     };
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
     update();
-    el.addEventListener("scroll", update, { passive: true });
+    el.addEventListener("scroll", schedule, { passive: true });
     // Children too: a badge arriving widens a tab without resizing the row.
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     observer?.observe(el);
     for (const child of el.children) observer?.observe(child);
     return () => {
-      el.removeEventListener("scroll", update);
+      if (frame !== null) cancelAnimationFrame(frame);
+      el.removeEventListener("scroll", schedule);
       observer?.disconnect();
     };
   }, [leadInset, trailInset]);

@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { compactListsEnabled } from "./lib/listSummaries";
 import { Workpool, vOnCompleteArgs } from "@convex-dev/workpool";
 import {
   mutation,
@@ -157,30 +158,39 @@ export const refreshEnabled = internalMutation({
   args: { userId: v.string(), cursor: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const page = await ctx.db
-      .query("courseInterpretations")
-      .withIndex("by_user_course", (q) => q.eq("userId", args.userId))
-      .paginate({ cursor: args.cursor ?? null, numItems: 25 });
-    for (const state of page.page) {
-      const course = await ctx.db
-        .query("courses")
-        .withIndex("by_user_canvasId", (q) =>
-          q.eq("userId", state.userId).eq("canvasId", state.courseCanvasId),
-        )
-        .unique();
+    const [page, compact] = await Promise.all([
+      ctx.db
+        .query("courseInterpretations")
+        .withIndex("by_user_course", (q) => q.eq("userId", args.userId))
+        .paginate({ cursor: args.cursor ?? null, numItems: 25 }),
+      compactListsEnabled(ctx),
+    ]);
+    const now = Date.now();
+    const candidates = page.page.filter(
+      (state) =>
+        state.enabled &&
+        !(
+          ["queued", "running"].includes(state.status) &&
+          now - state.requestedAt < 10 * 60_000
+        ) &&
+        (state.resultRevision !== state.sourceRevision ||
+          state.promptVersion !== INTERPRETER_VERSION ||
+          state.model !== INTERPRETER_MODEL),
+    );
+    const courses = await Promise.all(
+      candidates.map((state) =>
+        ctx.db
+          .query(compact ? "courseSummaries" : "courses")
+          .withIndex("by_user_canvasId", (q) =>
+            q.eq("userId", state.userId).eq("canvasId", state.courseCanvasId),
+          )
+          .unique(),
+      ),
+    );
+    for (let i = 0; i < candidates.length; i++) {
+      const course = courses[i];
       if (!course || course.enrollmentState === "completed") continue;
-      if (
-        !state.enabled ||
-        (["queued", "running"].includes(state.status) &&
-          Date.now() - state.requestedAt < 10 * 60_000)
-      )
-        continue;
-      if (
-        state.resultRevision !== state.sourceRevision ||
-        state.promptVersion !== INTERPRETER_VERSION ||
-        state.model !== INTERPRETER_MODEL
-      )
-        await enqueue(ctx, state);
+      await enqueue(ctx, candidates[i]);
     }
     if (!page.isDone)
       await ctx.scheduler.runAfter(

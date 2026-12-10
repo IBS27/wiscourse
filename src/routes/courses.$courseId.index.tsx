@@ -1,6 +1,6 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../convex/_generated/api";
 import { CanvasHtml } from "@/components/reader/canvas-html";
 import { SectionHead } from "@/components/course/overview-row";

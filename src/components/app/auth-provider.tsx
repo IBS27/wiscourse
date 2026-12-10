@@ -1,18 +1,22 @@
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useRef,
+  createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef,
   useState, type ReactNode,
 } from "react";
-import { RedirectToTasks, useAuth, useClerk, useSession } from "@clerk/clerk-react";
+import { RedirectToTasks, SignInButton, useAuth, useClerk, useSession } from "@clerk/clerk-react";
 import { ConvexProviderWithAuth, type ConvexReactClient, useConvexAuth } from "convex/react";
 import { Button } from "@/components/ui/button";
 import { ConnectionBanner, type AuthNotice } from "@/components/app/connection-banner";
-import { Landing } from "@/components/landing/landing";
 import { AUTH_TIMEOUT, createGate, createLatest, createTokenFetcher, reportAuthEvent, type AuthFailure } from "@/lib/auth-recovery";
 import { OwnerConvexClient } from "@/lib/convex-client";
+import { ConvexQueryCacheProvider } from "@/lib/convex-query";
 import { DraftContext, DraftStore, forgetKeptDrafts } from "@/lib/drafts";
 import { OwnerSession } from "@/lib/owner-session";
 import { useSignOut } from "@/lib/sign-out";
 import { useOnline } from "@/lib/online";
+
+const LazyLanding = lazy(() =>
+  import("@/components/landing/landing").then((m) => ({ default: m.Landing })),
+);
 
 type TokenFetcher = ReturnType<typeof createTokenFetcher>;
 
@@ -200,10 +204,10 @@ function AuthBoundary({ children }: { children: ReactNode }) {
       : failure === "configuration" ? "unverified"
         : recovery.exhausted ? "stalled"
           : isRefreshing || failure !== null ? "retrying" : null;
-  return <>
+  return <ConvexQueryCacheProvider>
     {children}
     <ConnectionBanner auth={kind && { kind, retry: recovery.retryNow }} />
-  </>;
+  </ConvexQueryCacheProvider>;
 }
 
 function Loading() {
@@ -327,5 +331,17 @@ function SignOutAction({ label }: { label: string }) {
 }
 
 function SignIn() {
-  return <Landing />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-dvh items-center justify-center bg-surface p-8 text-ink dark:bg-page">
+          <SignInButton mode="modal">
+            <Button>Sign in</Button>
+          </SignInButton>
+        </div>
+      }
+    >
+      <LazyLanding />
+    </Suspense>
+  );
 }

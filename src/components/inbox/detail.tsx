@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Inbox } from "lucide-react";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import type { FeedItem } from "../../../convex/inbox";
 import { Kbd } from "@/components/app/bits";

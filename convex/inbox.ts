@@ -2,7 +2,7 @@ import { compactListsEnabled, sourceOrder, announcementExcerpt } from "./lib/lis
 import { v, type Infer } from "convex/values";
 import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { requireUserId } from "./lib/auth";
-import { getSeenSet, gradeVersion, upsertSeen } from "./seenState";
+import { gradeVersion, upsertSeen } from "./seenState";
 import { DAY_MS } from "./lib/time";
 import { scoreStatisticsFields } from "./schema";
 import { activeCourseIds } from "./lib/courses";
@@ -45,10 +45,13 @@ export type FeedItem = Infer<typeof feedItem>;
 // A recent grade can belong to an old assignment. Merge both indexed paths
 // and retain source creation order so equal-time items keep their old order.
 async function activeAssignments(ctx: QueryCtx | MutationCtx, userId: string, courseIds: Set<number>, now: number, compact: boolean) {
-  const recent = await ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_createdAt", (q) =>
-    q.eq("userId", userId).gte("canvasCreatedAt", now - NEW_ASSIGNMENT_WINDOW_MS)).collect();
-  const graded = await ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_postedAt", (q) =>
-    q.eq("userId", userId).gte("submission.postedAt", now - GRADE_WINDOW_MS)).collect();
+  const table = compact ? "assignmentSummaries" : "assignments";
+  const [recent, graded] = await Promise.all([
+    ctx.db.query(table).withIndex("by_user_createdAt", (q) =>
+      q.eq("userId", userId).gte("canvasCreatedAt", now - NEW_ASSIGNMENT_WINDOW_MS)).collect(),
+    ctx.db.query(table).withIndex("by_user_postedAt", (q) =>
+      q.eq("userId", userId).gte("submission.postedAt", now - GRADE_WINDOW_MS)).collect(),
+  ]);
   const courseOrder = new Map([...courseIds].map((id, i) => [id, i]));
   return [...new Map([...recent, ...graded].map((row) => [row.canvasId, row])).values()]
     .filter((row) => courseIds.has(row.courseCanvasId))
@@ -59,18 +62,96 @@ async function activeAssignments(ctx: QueryCtx | MutationCtx, userId: string, co
 async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: number): Promise<FeedItem[]> {
   const items: FeedItem[] = [];
   const compact = await compactListsEnabled(ctx);
-  const activeIds = await activeCourseIds(ctx, userId, compact);
+  const discussionTable = compact ? "discussionSummaries" : "discussions";
+  const assignmentTable = compact ? "assignmentSummaries" : "assignments";
 
-  const seenDiscussions = await getSeenSet(ctx, userId, "discussion");
-  const announcements = await ctx.db.query(compact ? "discussionSummaries" : "discussions")
-    .withIndex("by_user_announcement_postedAt", (q) =>
-      q.eq("userId", userId).eq("isAnnouncement", true)
-        .gte("postedAt", now - ANNOUNCEMENT_WINDOW_MS)).collect();
-  announcements.sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0) || sourceOrder(a) - sourceOrder(b));
-  for (const a of announcements) {
-    if (a.postedAt === undefined || !activeIds.has(a.courseCanvasId)) {
-      continue;
+  const [activeIds, announcements, recentAssignments, gradedAssignments, changes, recentSeen] = await Promise.all([
+    activeCourseIds(ctx, userId, compact),
+    ctx.db
+      .query(discussionTable)
+      .withIndex("by_user_announcement_postedAt", (q) =>
+        q.eq("userId", userId).eq("isAnnouncement", true)
+          .gte("postedAt", now - ANNOUNCEMENT_WINDOW_MS),
+      )
+      .collect(),
+    ctx.db
+      .query(assignmentTable)
+      .withIndex("by_user_createdAt", (q) =>
+        q.eq("userId", userId).gte("canvasCreatedAt", now - NEW_ASSIGNMENT_WINDOW_MS),
+      )
+      .collect(),
+    ctx.db
+      .query(assignmentTable)
+      .withIndex("by_user_postedAt", (q) =>
+        q.eq("userId", userId).gte("submission.postedAt", now - GRADE_WINDOW_MS),
+      )
+      .collect(),
+    ctx.db
+      .query("assignmentChanges")
+      .withIndex("by_user_changedAt", (q) =>
+        q.eq("userId", userId).gte("changedAt", now - 30 * DAY_MS),
+      )
+      .collect(),
+    // Every feed item is at most 30 days old, so any matching seenState row
+    // falls within a single bounded by_user_seenAt scan (skipping all historical
+    // semesters in one indexed query).
+    ctx.db
+      .query("seenState")
+      .withIndex("by_user_seenAt", (q) =>
+        q.eq("userId", userId).gte("seenAt", now - 35 * DAY_MS),
+      )
+      .collect(),
+  ]);
+  void activeAssignments;
+
+  const seenDiscussions = new Map<number, (typeof recentSeen)[number]>();
+  const seenAssignments = new Map<number, (typeof recentSeen)[number]>();
+  const seenGrades = new Map<number, (typeof recentSeen)[number]>();
+  const seenChanges = new Map<number, (typeof recentSeen)[number]>();
+  for (const row of recentSeen) {
+    if (row.kind === "discussion") seenDiscussions.set(row.canvasId, row);
+    else if (row.kind === "assignment") seenAssignments.set(row.canvasId, row);
+    else if (row.kind === "grade") seenGrades.set(row.canvasId, row);
+    else if (row.kind === "assignmentChange") seenChanges.set(row.canvasId, row);
+  }
+
+  const visibleAnnouncements = announcements
+    .filter((a) => a.postedAt !== undefined && activeIds.has(a.courseCanvasId))
+    .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0) || sourceOrder(a) - sourceOrder(b));
+
+  const courseOrder = new Map([...activeIds].map((id, i) => [id, i]));
+  const assignments = [...new Map([...recentAssignments, ...gradedAssignments].map((row) => [row.canvasId, row])).values()]
+    .filter((row) => activeIds.has(row.courseCanvasId))
+    .sort((a, b) => courseOrder.get(a.courseCanvasId)! - courseOrder.get(b.courseCanvasId)! ||
+      sourceOrder(a) - sourceOrder(b));
+
+  const assignmentById = new Map(
+    assignments.map((assignment) => [assignment.canvasId, assignment]),
+  );
+  const visibleChanges = changes.filter((c) => activeIds.has(c.courseCanvasId));
+  const missingChangeAssignmentIds = [
+    ...new Set(
+      visibleChanges
+        .map((c) => c.assignmentCanvasId)
+        .filter((id) => !assignmentById.has(id)),
+    ),
+  ];
+
+  if (missingChangeAssignmentIds.length > 0) {
+    const missingAssignments = await Promise.all(
+      missingChangeAssignmentIds.map((canvasId) =>
+        ctx.db
+          .query(assignmentTable)
+          .withIndex("by_user_canvasId", (q) => q.eq("userId", userId).eq("canvasId", canvasId))
+          .unique(),
+      ),
+    );
+    for (const row of missingAssignments) {
+      if (row !== null) assignmentById.set(row.canvasId, row);
     }
+  }
+
+  for (const a of visibleAnnouncements) {
     items.push({
       key: `announcement:${a.canvasId}`,
       type: "announcement",
@@ -78,15 +159,12 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
       courseCanvasId: a.courseCanvasId,
       title: a.title,
       subtitle: "sourceId" in a ? a.excerpt : announcementExcerpt(a.message),
-      at: a.postedAt,
+      at: a.postedAt!,
       seen: seenDiscussions.has(a.canvasId),
       htmlUrl: a.htmlUrl,
     });
   }
 
-  const seenAssignments = await getSeenSet(ctx, userId, "assignment");
-  const seenGrades = await getSeenSet(ctx, userId, "grade");
-  const assignments = await activeAssignments(ctx, userId, activeIds, now, compact);
   for (const a of assignments) {
     const postedAt = a.submission?.postedAt;
     const seen = seenAssignments.get(a.canvasId);
@@ -127,24 +205,8 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
     }
   }
 
-  const seenChanges = await getSeenSet(ctx, userId, "assignmentChange");
-  const changes = await ctx.db
-    .query("assignmentChanges")
-    .withIndex("by_user_changedAt", (q) =>
-      q.eq("userId", userId).gte("changedAt", now - 30 * DAY_MS),
-    )
-    .collect();
-  const assignmentById = new Map(
-    assignments.map((assignment) => [assignment.canvasId, assignment]),
-  );
-  for (const change of changes) {
-    if (!activeIds.has(change.courseCanvasId)) continue;
-    let assignment = assignmentById.get(change.assignmentCanvasId);
-    if (assignment === undefined) {
-      assignment = (await ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_canvasId", (q) =>
-        q.eq("userId", userId).eq("canvasId", change.assignmentCanvasId)).unique()) ?? undefined;
-      if (assignment) assignmentById.set(assignment.canvasId, assignment);
-    }
+  for (const change of visibleChanges) {
+    const assignment = assignmentById.get(change.assignmentCanvasId);
     if (assignment === undefined) continue;
     const version = String(change.changedAt);
     items.push({
@@ -216,35 +278,39 @@ export const gradeDetail = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return null;
     const userId = identity.subject;
-    const assignment = await ctx.db
-      .query("assignments")
-      .withIndex("by_user_canvasId", (q) =>
-        q
-          .eq("userId", userId)
-          .eq("canvasId", args.assignmentCanvasId),
-      )
-      .unique();
+    const [assignment, compact] = await Promise.all([
+      ctx.db
+        .query("assignments")
+        .withIndex("by_user_canvasId", (q) =>
+          q
+            .eq("userId", userId)
+            .eq("canvasId", args.assignmentCanvasId),
+        )
+        .unique(),
+      compactListsEnabled(ctx),
+    ]);
     if (assignment === null) return null;
-    const course = await ctx.db
-      .query("courses")
-      .withIndex("by_user_canvasId", (q) =>
-        q
-          .eq("userId", userId)
-          .eq("canvasId", assignment.courseCanvasId),
-      )
-      .unique();
     const assignmentGroupCanvasId = assignment.assignmentGroupCanvasId;
-    const group =
+    const [course, group] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user_canvasId", (q) =>
+          q
+            .eq("userId", userId)
+            .eq("canvasId", assignment.courseCanvasId),
+        )
+        .unique(),
       assignmentGroupCanvasId === undefined
-        ? null
-        : await ctx.db
+        ? Promise.resolve(null)
+        : ctx.db
             .query("assignmentGroups")
             .withIndex("by_user_canvasId", (q) =>
               q
                 .eq("userId", userId)
                 .eq("canvasId", assignmentGroupCanvasId),
             )
-            .unique();
+            .unique(),
+    ]);
     const posted = assignment.submission?.postedAt !== undefined;
     const showCourseScore = posted && course?.hideFinalGrades !== true;
     return {
@@ -276,10 +342,23 @@ export const markAllSeen = mutation({
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
     const items = await buildFeed(ctx, userId, Date.now());
-    for (const item of items) {
+    const unseen = items.filter((item) => !item.seen);
+    if (unseen.length === 0) return null;
+    // Deduplicate by (kind, canvasId) keeping the highest version (for multiple changes).
+    const byKey = new Map<string, { kind: "discussion" | "assignmentChange" | "grade" | "assignment"; canvasId: number; seenVersion?: string }>();
+    for (const item of unseen) {
       const kind = item.type === "announcement" ? "discussion" : item.type === "change" ? "assignmentChange" : item.type;
-      await upsertSeen(ctx, userId, kind, item.canvasId, item.seenVersion);
+      const key = `${kind}:${item.canvasId}`;
+      const prev = byKey.get(key);
+      if (!prev || (kind === "assignmentChange" && Number(item.seenVersion ?? 0) > Number(prev.seenVersion ?? 0))) {
+        byKey.set(key, { kind, canvasId: item.canvasId, seenVersion: item.seenVersion });
+      }
     }
+    await Promise.all(
+      [...byKey.values()].map((entry) =>
+        upsertSeen(ctx, userId, entry.kind, entry.canvasId, entry.seenVersion),
+      ),
+    );
     return null;
   },
 });

@@ -35,11 +35,25 @@ interface SearchHit {
 export function fold(s: string): string {
   const lower = s.toLowerCase();
   const base = lower.length === s.length ? lower : s;
+  // Fast ASCII path: no combining diacritics to normalize or strip.
+  let hasNonAscii = false;
+  for (let i = 0; i < base.length; i++) {
+    if (base.charCodeAt(i) >= 0x80) {
+      hasNonAscii = true;
+      break;
+    }
+  }
+  if (!hasNonAscii) return base;
   const stripped = base.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   return stripped.length === base.length ? stripped : base;
 }
 
-const WORD_BREAK = /[\s\-_/.:,·—–([{]/;
+const WORD_BREAK_CHARS = new Set([
+  " ", "\t", "\n", "\r", "-", "_", "/", ".", ":", ",", "·", "—", "–", "(", "[", "{",
+]);
+function isWordBreak(ch: string): boolean {
+  return WORD_BREAK_CHARS.has(ch);
+}
 
 // Tiers are far enough apart that the per-match adjustments below can never
 // promote one tier above another; within a tier, ties fall through to recency.
@@ -51,21 +65,22 @@ const FUZZY = 1000;
 
 /** One whitespace-free needle against one haystack; both already folded. */
 function matchTerm(term: string, text: string): Match | null {
-  if (term.length === 0) return { score: 0, ranges: [] };
-
+  const termLen = term.length;
+  if (termLen === 0) return { score: 0, ranges: [] };
   if (text === term) return { score: EXACT, ranges: [range(0, text.length)] };
-  if (text.startsWith(term)) return { score: PREFIX, ranges: [range(0, term.length)] };
+  if (text.startsWith(term)) return { score: PREFIX, ranges: [range(0, termLen)] };
 
-  for (let i = 1; i <= text.length - term.length; i += 1) {
-    if (!WORD_BREAK.test(text[i - 1])) continue;
-    if (text.startsWith(term, i)) {
-      return { score: WORD - Math.min(i, 100), ranges: [range(i, i + term.length)] };
-    }
-  }
-
-  const at = text.indexOf(term);
+  // Find the first occurrence; if it doesn't occur at all, jump straight to subsequence.
+  let at = text.indexOf(term);
   if (at >= 0) {
-    return { score: SUBSTRING - Math.min(at, 100), ranges: [range(at, at + term.length)] };
+    const firstAt = at;
+    while (at >= 0) {
+      if (at > 0 && isWordBreak(text[at - 1])) {
+        return { score: WORD - Math.min(at, 100), ranges: [range(at, at + termLen)] };
+      }
+      at = text.indexOf(term, at + 1);
+    }
+    return { score: SUBSTRING - Math.min(firstAt, 100), ranges: [range(firstAt, firstAt + termLen)] };
   }
 
   return subsequence(term, text);
@@ -73,20 +88,27 @@ function matchTerm(term: string, text: string): Match | null {
 
 /** Characters in order but not adjacent: "mwsv" → "Multithreaded Web Server". */
 function subsequence(term: string, text: string): Match | null {
-  const hits: number[] = [];
+  const termLen = term.length;
   let cursor = 0;
-  for (const ch of term) {
-    const at = text.indexOf(ch, cursor);
+  let first = -1;
+  let last = -1;
+  const ranges: MatchRange[] = [];
+  for (let i = 0; i < termLen; i++) {
+    const at = text.indexOf(term[i], cursor);
     if (at < 0) return null;
-    hits.push(at);
+    if (first < 0) first = at;
+    last = at;
+    const prev = ranges[ranges.length - 1];
+    if (prev !== undefined && prev.end === at) prev.end = at + 1;
+    else ranges.push({ start: at, end: at + 1 });
     cursor = at + 1;
   }
-  const span = hits[hits.length - 1] - hits[0] + 1;
+  const span = last - first + 1;
   // Tight, early runs beat characters scattered across a long title.
-  const compact = Math.round((100 * term.length) / span);
+  const compact = Math.round((100 * termLen) / span);
   return {
-    score: FUZZY + compact - Math.min(hits[0], 100),
-    ranges: mergeRanges(hits.map((i) => range(i, i + 1))),
+    score: FUZZY + compact - Math.min(first, 100),
+    ranges,
   };
 }
 
@@ -106,22 +128,22 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
 }
 
 /** Both arguments already folded. Every word has to match; the weakest sets the tier. */
-function matchFolded(query: string, text: string): Match | null {
+function matchFolded(query: string, text: string, preSplitTerms?: string[]): Match | null {
   if (query.length === 0) return { score: 0, ranges: [] };
 
   const whole = matchTerm(query, text);
   if (whole !== null && whole.score >= SUBSTRING) return whole;
 
-  const terms = query.split(/\s+/).filter((t) => t.length > 0);
+  const terms = preSplitTerms ?? query.split(/\s+/).filter((t) => t.length > 0);
   if (terms.length < 2) return whole;
 
   let score = Infinity;
   const ranges: MatchRange[] = [];
-  for (const term of terms) {
-    const m = matchTerm(term, text);
+  for (let i = 0; i < terms.length; i++) {
+    const m = matchTerm(terms[i], text);
     if (m === null) return null;
-    score = Math.min(score, m.score);
-    ranges.push(...m.ranges);
+    if (m.score < score) score = m.score;
+    for (let j = 0; j < m.ranges.length; j++) ranges.push(m.ranges[j]);
   }
   const combined: Match = { score, ranges: mergeRanges(ranges) };
   return whole !== null && whole.score > combined.score ? whole : combined;
@@ -136,14 +158,26 @@ export function keyOf(kind: SearchKind, id: string | number): string {
   return `${kind}:${id}`;
 }
 
+const searchItemCache = new WeakMap<SearchRecord, SearchItem>();
+
 /** Add the fields used for client-side ranking to the paginated summaries. */
 export function buildSearchItems(index: SearchIndex): SearchItem[] {
-  return index.map((row) => ({
-    ...row,
-    id: keyOf(row.kind, row.canvasId),
-    folded: fold(row.title),
-    at: row.updatedAt ?? row.postedAt,
-  }));
+  const out = new Array<SearchItem>(index.length);
+  for (let i = 0; i < index.length; i++) {
+    const row = index[i];
+    let item = searchItemCache.get(row);
+    if (item === undefined) {
+      item = {
+        ...row,
+        id: keyOf(row.kind, row.canvasId),
+        folded: fold(row.title),
+        at: row.updatedAt ?? row.postedAt,
+      };
+      searchItemCache.set(row, item);
+    }
+    out[i] = item;
+  }
+  return out;
 }
 
 /**
@@ -157,30 +191,39 @@ function recencyOf(item: SearchItem, now: number): number {
   return item.at ?? 0;
 }
 
+function compareTitles(a: SearchItem, b: SearchItem): number {
+  if (a.folded < b.folded) return -1;
+  if (a.folded > b.folded) return 1;
+  return a.title < b.title ? -1 : a.title > b.title ? 1 : 0;
+}
+
 /** Rank, drop the misses, order by score then recency. Empty query keeps everything. */
 export function rankItems(items: SearchItem[], query: string, now: number): SearchHit[] {
   const q = fold(query.trim());
   if (q.length === 0) {
-    return [...items]
-      .sort(
-        (a, b) => recencyOf(b, now) - recencyOf(a, now) || a.title.localeCompare(b.title),
-      )
-      .map((item) => ({ item, score: 0, ranges: [] }));
+    const decorated = items.map((item) => ({ item, recency: recencyOf(item, now) }));
+    decorated.sort((a, b) => b.recency - a.recency || compareTitles(a.item, b.item));
+    return decorated.map(({ item }) => ({ item, score: 0, ranges: [] }));
   }
 
-  const hits: SearchHit[] = [];
-  for (const item of items) {
-    const m = matchFolded(q, item.folded);
+  const terms = q.includes(" ") ? q.split(/\s+/).filter((t) => t.length > 0) : [q];
+  const decorated: Array<{ hit: SearchHit; recency: number }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const m = matchFolded(q, item.folded, terms);
     if (m === null) continue;
-    hits.push({ item, score: m.score, ranges: m.ranges });
+    decorated.push({
+      hit: { item, score: m.score, ranges: m.ranges },
+      recency: recencyOf(item, now),
+    });
   }
-  hits.sort(
+  decorated.sort(
     (a, b) =>
-      b.score - a.score ||
-      recencyOf(b.item, now) - recencyOf(a.item, now) ||
-      a.item.title.localeCompare(b.item.title),
+      b.hit.score - a.hit.score ||
+      b.recency - a.recency ||
+      compareTitles(a.hit.item, b.hit.item),
   );
-  return hits;
+  return decorated.map((d) => d.hit);
 }
 
 interface ScopedQuery {

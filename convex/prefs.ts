@@ -18,6 +18,7 @@ import { requireUserId } from "./lib/auth";
 import { isValidTimeZone, CAMPUS_TIME_ZONE, dayKeyIn } from "./lib/zones";
 import { expandMeetings, MEETING_KIND_LABELS } from "./lib/meetings";
 import { buildIcs, type IcsEvent } from "./lib/ics";
+import { compactListsEnabled } from "./lib/listSummaries";
 import { buildList } from "./todos";
 import { classifyCourses } from "./lib/terms";
 import { DAY_MS } from "./lib/time";
@@ -184,19 +185,39 @@ export const icsFeed = internalQuery({
     const from = now - FEED_PAST_MS;
     const to = now + FEED_FUTURE_MS;
 
-    const courses = await ctx.db
-      .query("courses")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    const coursePrefs = await ctx.db
-      .query("coursePrefs")
-      .withIndex("by_user_course", (q) => q.eq("userId", userId))
-      .collect();
+    const compact = await compactListsEnabled(ctx);
+    const [courses, coursePrefs, meetings, calendarRows] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("coursePrefs")
+        .withIndex("by_user_course", (q) => q.eq("userId", userId))
+        .collect(),
+      include.meetings
+        ? ctx.db
+            .query("courseMeetings")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect()
+        : Promise.resolve([]),
+      include.events
+        ? ctx.db
+            .query("calendarEvents")
+            .withIndex("by_user_startAt", (q) => q.eq("userId", userId).gte("startAt", from).lt("startAt", to))
+            .collect()
+        : Promise.resolve([]),
+    ]);
     const hidden = new Set(coursePrefs.filter((p) => p.hidden === true).map((p) => p.courseCanvasId));
     const nickname = new Map(coursePrefs.map((p) => [p.courseCanvasId, p.nickname]));
     const sets = classifyCourses(courses, now);
     const shown = [...sets.current, ...sets.other].filter((c) => !hidden.has(c.canvasId));
     const byId = new Map(shown.map((c) => [c.canvasId, c]));
+    const activeIds = new Set(
+      courses
+        .filter((c) => (c.enrollmentState ?? "active") === "active")
+        .map((c) => c.canvasId),
+    );
     const label = (courseCanvasId: number | undefined): string | undefined => {
       if (courseCanvasId === undefined) return undefined;
       const course = byId.get(courseCanvasId);
@@ -210,10 +231,6 @@ export const icsFeed = internalQuery({
     const events: IcsEvent[] = [];
 
     if (include.meetings) {
-      const meetings = await ctx.db
-        .query("courseMeetings")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
-        .collect();
       const occurrences = expandMeetings(
         meetings.filter((m) => byId.has(m.courseCanvasId)),
         from,
@@ -236,7 +253,7 @@ export const icsFeed = internalQuery({
     }
 
     if (include.due || include.planned) {
-      const items = await buildList(ctx, userId, { from, to });
+      const items = await buildList(ctx, userId, { from, to }, { compact, activeIds });
       for (const item of items) {
         // A hidden or past course stays out of the feed, like everywhere else.
         if (item.courseCanvasId !== undefined && !byId.has(item.courseCanvasId)) continue;
@@ -266,11 +283,7 @@ export const icsFeed = internalQuery({
     }
 
     if (include.events) {
-      const rows = await ctx.db
-        .query("calendarEvents")
-        .withIndex("by_user_startAt", (q) => q.eq("userId", userId).gte("startAt", from).lt("startAt", to))
-        .collect();
-      for (const row of rows) {
+      for (const row of calendarRows) {
         const courseId =
           row.courseCanvasId ??
           (row.contextCode?.startsWith("course_") ? Number(row.contextCode.slice(7)) : undefined);

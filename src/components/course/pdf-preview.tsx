@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useAction } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus } from "lucide-react";
 import {
   getDocument,
@@ -215,6 +216,44 @@ function PdfViewer({ doc, title }: { doc: PDFDocumentProxy; title: string }) {
     return () => observer.disconnect();
   }, [scroller]);
 
+  // Share one IntersectionObserver across all pages instead of creating one per page.
+  const visibilityCallbacks = useRef(new Map<Element, (visible: boolean) => void>());
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    if (scroller === null || typeof IntersectionObserver === "undefined") {
+      observerRef.current = null;
+      return;
+    }
+    const map = visibilityCallbacks.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          map.get(entry.target)?.(entry.isIntersecting);
+        }
+      },
+      { root: scroller, rootMargin: "100% 0px" },
+    );
+    observerRef.current = observer;
+    for (const el of map.keys()) observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (observerRef.current === observer) observerRef.current = null;
+    };
+  }, [scroller]);
+
+  const observePage = useCallback((el: Element, cb: (visible: boolean) => void) => {
+    const map = visibilityCallbacks.current;
+    map.set(el, cb);
+    observerRef.current?.observe(el);
+    return () => {
+      map.delete(el);
+      observerRef.current?.unobserve(el);
+    };
+  }, []);
+
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
   const width =
     box && first ? Math.max(120, Math.round(fitWidth(box, first) * zoom)) : undefined;
   const renderWidth = useSettled(width, 150);
@@ -223,16 +262,29 @@ function PdfViewer({ doc, title }: { doc: PDFDocumentProxy; title: string }) {
     const element = scroller;
     const list = pages.current;
     if (element === null || list === null) return;
+    const count = list.children.length;
+    if (count === 0) return;
     const top = element.scrollTop;
     const probe = top + element.clientHeight / 3;
-    let page = 0;
-    let visible = 0;
-    for (let i = 0; i < list.children.length; i++) {
-      const child = list.children[i] as HTMLElement;
-      if (child.offsetTop <= top) page = i;
-      if (child.offsetTop <= probe) visible = i;
-      else break;
-    }
+    // Binary search offsetTop (O(log N) instead of O(N) layout reads).
+    const lastAtOrBefore = (target: number) => {
+      let lo = 0;
+      let hi = count - 1;
+      let ans = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const offset = (list.children[mid] as HTMLElement).offsetTop;
+        if (offset <= target) {
+          ans = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return ans;
+    };
+    const page = lastAtOrBefore(top);
+    const visible = lastAtOrBefore(probe);
     const at = list.children[page] as HTMLElement | undefined;
     anchor.current = {
       page,
@@ -297,7 +349,7 @@ function PdfViewer({ doc, title }: { doc: PDFDocumentProxy; title: string }) {
                 width={width}
                 renderWidth={renderWidth}
                 estimate={aspect}
-                root={scroller}
+                observe={observePage}
                 title={title}
               />
             ))}
@@ -371,13 +423,13 @@ function ToolButton({
  * re-rasterizes at `renderWidth` into a fresh canvas that replaces the old one
  * only when finished, so pages never flash blank.
  */
-function PdfPage({
+const PdfPage = memo(function PdfPage({
   doc,
   number,
   width,
   renderWidth,
   estimate,
-  root,
+  observe,
   title,
 }: {
   doc: PDFDocumentProxy;
@@ -386,29 +438,28 @@ function PdfPage({
   renderWidth: number;
   /** Height/width of page 1, until this page's own size is known. */
   estimate: number;
-  root: HTMLElement;
+  observe: (el: Element, cb: (visible: boolean) => void) => () => void;
   title: string;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [page, setPage] = useState<PDFPageProxy>();
+  const [aspect, setAspect] = useState<number | undefined>();
 
   useEffect(() => {
     const element = frame.current;
     if (element === null) return;
-    const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
-      root,
-      rootMargin: "100% 0px",
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [root]);
+    return observe(element, setNear);
+  }, [observe]);
 
   useEffect(() => {
     if (!near || page !== undefined) return;
     let cancelled = false;
     void doc.getPage(number).then((result) => {
-      if (!cancelled) setPage(result);
+      if (cancelled) return;
+      const vp = result.getViewport({ scale: 1 });
+      setAspect(vp.height / vp.width);
+      setPage(result);
     });
     return () => {
       cancelled = true;
@@ -419,10 +470,19 @@ function PdfPage({
     const element = frame.current;
     if (element === null) return;
     if (!near || page === undefined) {
+      // Promptly release canvas GPU/RAM backing stores and decoded pdf.js data.
+      for (const child of Array.from(element.children)) {
+        if (child instanceof HTMLCanvasElement) {
+          child.width = 0;
+          child.height = 0;
+        }
+      }
       element.replaceChildren();
+      if (!near && page !== undefined) page.cleanup();
       return;
     }
-    const viewport = page.getViewport({ scale: renderWidth / page.getViewport({ scale: 1 }).width });
+    const baseViewport = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: renderWidth / baseViewport.width });
     const ratio = Math.min(
       window.devicePixelRatio || 1,
       2,
@@ -441,6 +501,12 @@ function PdfPage({
     task.promise.then(
       () => {
         done = true;
+        for (const child of Array.from(element.children)) {
+          if (child instanceof HTMLCanvasElement) {
+            child.width = 0;
+            child.height = 0;
+          }
+        }
         element.replaceChildren(canvas);
       },
       () => undefined,
@@ -450,15 +516,14 @@ function PdfPage({
     };
   }, [near, page, renderWidth]);
 
-  const size = page?.getViewport({ scale: 1 });
-  const aspect = size ? size.height / size.width : estimate;
+  const ratio = aspect ?? estimate;
   return (
     <div
       ref={frame}
       role="img"
       aria-label={`${title}, page ${number}`}
       className="relative shrink-0 bg-white shadow-sm"
-      style={{ width, height: Math.round(width * aspect) }}
+      style={{ width, height: Math.round(width * ratio) }}
     />
   );
-}
+});

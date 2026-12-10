@@ -4,6 +4,7 @@ import { internalMutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { classifyCourses } from "./lib/terms";
 import { searchFields } from "./lib/searchFields";
+import { compactListsEnabled } from "./lib/listSummaries";
 import { SEARCH_TABLES, updateSearchEntry } from "./lib/searchEntries";
 
 export const index = query({
@@ -19,24 +20,27 @@ export const index = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { page: [], isDone: true, continueCursor: "" };
     const userId = identity.subject;
-    const courses = await ctx.db
-      .query("courses")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const compact = await compactListsEnabled(ctx);
+    const [courses, result, credential] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("searchEntries")
+        .withIndex("by_user_course", (q) => q.eq("userId", userId))
+        .paginate({
+          ...args.paginationOpts,
+          numItems: Math.min(args.paginationOpts.numItems, 200),
+        }),
+      ctx.db
+        .query("canvasCredentials")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .unique(),
+    ]);
     const currentIds = new Set(
       classifyCourses(courses, Date.now()).current.map((course) => course.canvasId),
     );
-    const result = await ctx.db
-      .query("searchEntries")
-      .withIndex("by_user_course", (q) => q.eq("userId", userId))
-      .paginate({
-        ...args.paginationOpts,
-        numItems: Math.min(args.paginationOpts.numItems, 200),
-      });
-    const credential = await ctx.db
-      .query("canvasCredentials")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .unique();
     const host = credential?.instance ?? "canvas.wisc.edu";
     const visibleRows = result.page.filter((row) => currentIds.has(row.courseCanvasId));
     const folderIds = new Set<number>();

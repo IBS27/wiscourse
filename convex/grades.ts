@@ -16,12 +16,41 @@ import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { gradingSchemeEntry } from "./schema";
 import { requireUserId } from "./lib/auth";
+import { compactListsEnabled } from "./lib/listSummaries";
 import type { GradeCourse, GradeGroup, GradeRow, Gradebook } from "./lib/grades";
 
 const UNGROUPED_CANVAS_ID = 0; // Canvas ids start at 1, so 0 is free
 const UNGROUPED_NAME = "Assignments";
 
-export function gradeRow(assignment: Doc<"assignments">): GradeRow {
+type GradeAssignmentDoc = Pick<
+  Doc<"assignments">,
+  | "canvasId"
+  | "name"
+  | "pointsPossible"
+  | "dueAt"
+  | "position"
+  | "omitFromFinalGrade"
+  | "gradingType"
+  | "assignmentGroupCanvasId"
+  | "scoreStatistics"
+> & {
+  submission?: Omit<NonNullable<Doc<"assignments">["submission"]>, "comments">;
+};
+
+type GradeCourseDoc = Pick<
+  Doc<"courses">,
+  | "canvasId"
+  | "enrollmentState"
+  | "currentScore"
+  | "currentGrade"
+  | "finalScore"
+  | "finalGrade"
+  | "hideFinalGrades"
+  | "applyAssignmentGroupWeights"
+  | "gradingScheme"
+>;
+
+export function gradeRow(assignment: GradeAssignmentDoc): GradeRow {
   const submission = assignment.submission;
   const posted = submission?.postedAt !== undefined;
   // An excusal is a grading decision like any other: it shows once posted.
@@ -46,7 +75,7 @@ export function gradeRow(assignment: Doc<"assignments">): GradeRow {
 }
 
 function courseFields(
-  courseDoc: Doc<"courses">,
+  courseDoc: GradeCourseDoc,
   pref: Doc<"coursePrefs"> | undefined,
 ): GradeCourse {
   const hidden = courseDoc.hideFinalGrades === true;
@@ -65,24 +94,28 @@ function courseFields(
 export async function buildGradebook(
   ctx: QueryCtx,
   userId: string,
-  courseDoc: Doc<"courses">,
+  courseDoc: GradeCourseDoc,
   pref: Doc<"coursePrefs"> | undefined,
+  compact?: boolean,
 ): Promise<Gradebook> {
-  const groupDocs = await ctx.db
-    .query("assignmentGroups")
-    .withIndex("by_user_course", (q) =>
-      q.eq("userId", userId).eq("courseCanvasId", courseDoc.canvasId),
-    )
-    .collect();
-  const assignments = await ctx.db
-    .query("assignments")
-    .withIndex("by_user_course", (q) =>
-      q.eq("userId", userId).eq("courseCanvasId", courseDoc.canvasId),
-    )
-    .collect();
+  const useCompact = compact ?? (await compactListsEnabled(ctx));
+  const [groupDocs, assignments] = await Promise.all([
+    ctx.db
+      .query("assignmentGroups")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", courseDoc.canvasId),
+      )
+      .collect(),
+    ctx.db
+      .query(useCompact ? "assignmentSummaries" : "assignments")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", courseDoc.canvasId),
+      )
+      .collect(),
+  ]);
 
   const known = new Set(groupDocs.map((group) => group.canvasId));
-  const byGroup = new Map<number, Doc<"assignments">[]>();
+  const byGroup = new Map<number, GradeAssignmentDoc[]>();
   for (const assignment of assignments) {
     const groupId = assignment.assignmentGroupCanvasId;
     // An assignment whose group Canvas never gave us (groups tab off, or
@@ -94,7 +127,7 @@ export async function buildGradebook(
     else byGroup.set(key, [assignment]);
   }
 
-  const sortRows = (rows: Doc<"assignments">[]) =>
+  const sortRows = (rows: GradeAssignmentDoc[]) =>
     rows
       .sort(
         (a, b) =>
@@ -151,15 +184,18 @@ export const course = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return null;
     const userId = identity.subject;
-    const courseDoc = await ctx.db
-      .query("courses")
-      .withIndex("by_user_canvasId", (q) =>
-        q.eq("userId", userId).eq("canvasId", args.courseCanvasId),
-      )
-      .unique();
+    const compact = await compactListsEnabled(ctx);
+    const [courseDoc, pref] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user_canvasId", (q) =>
+          q.eq("userId", userId).eq("canvasId", args.courseCanvasId),
+        )
+        .unique(),
+      prefFor(ctx, userId, args.courseCanvasId),
+    ]);
     if (courseDoc === null) return null;
-    const pref = await prefFor(ctx, userId, args.courseCanvasId);
-    return await buildGradebook(ctx, userId, courseDoc, pref);
+    return await buildGradebook(ctx, userId, courseDoc, pref, compact);
   },
 });
 
@@ -176,24 +212,31 @@ export const index = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
     const userId = identity.subject;
-    const courses = await ctx.db
-      .query("courses")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    const prefs = await ctx.db
-      .query("coursePrefs")
-      .withIndex("by_user_course", (q) => q.eq("userId", userId))
-      .collect();
+    const compact = await compactListsEnabled(ctx);
+    const [courses, prefs] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("coursePrefs")
+        .withIndex("by_user_course", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
     const prefByCourse = new Map(prefs.map((p) => [p.courseCanvasId, p]));
-    const out: Array<{ courseCanvasId: number; book: Gradebook }> = [];
-    for (const courseDoc of courses) {
-      if (courseDoc.enrollmentState === "completed") continue;
-      out.push({
+    const activeCourses = courses.filter((c) => c.enrollmentState !== "completed");
+    return await Promise.all(
+      activeCourses.map(async (courseDoc) => ({
         courseCanvasId: courseDoc.canvasId,
-        book: await buildGradebook(ctx, userId, courseDoc, prefByCourse.get(courseDoc.canvasId)),
-      });
-    }
-    return out;
+        book: await buildGradebook(
+          ctx,
+          userId,
+          courseDoc,
+          prefByCourse.get(courseDoc.canvasId),
+          compact,
+        ),
+      })),
+    );
   },
 });
 

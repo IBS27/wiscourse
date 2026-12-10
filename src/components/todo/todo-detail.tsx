@@ -1,7 +1,8 @@
 import { useDraft, useSourcedDraft } from "@/lib/drafts";
-import { useEffect, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -54,6 +55,10 @@ export function TodoDetail({ item }: { item: TodoItem }) {
   const description = useQuery(
     api.todos.description,
     item.kind === "local" ? "skip" : { kind: item.kind, canvasId: item.canvasId! },
+  );
+  const sanitizedDescription = useMemo(
+    () => (description ? sanitize(description) : ""),
+    [description],
   );
 
   const done = item.doneAt !== undefined;
@@ -191,9 +196,9 @@ export function TodoDetail({ item }: { item: TodoItem }) {
       </div>
 
       {/* Description (Canvas): above Plan and Notes on a phone, where they stack tall. */}
-      {!isLocal && description && (
+      {!isLocal && sanitizedDescription && (
         <PropertyRow title="Description" prose className="order-2 max-md:order-1">
-          <div className={PROSE} dangerouslySetInnerHTML={{ __html: sanitize(description) }} />
+          <div className={PROSE} dangerouslySetInnerHTML={{ __html: sanitizedDescription }} />
         </PropertyRow>
       )}
 

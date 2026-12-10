@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import { ExternalLink, ClipboardList } from "lucide-react";
 import { CanvasHtml } from "@/components/reader/canvas-html";
@@ -15,7 +15,7 @@ export interface Announcement {
   htmlUrl: string;
 }
 
-export function AnnouncementRow({
+export const AnnouncementRow = memo(function AnnouncementRow({
   announcement,
   courseId,
   open,
@@ -39,7 +39,14 @@ export function AnnouncementRow({
   }, [autoScroll]);
 
   const author = announcement.authorName ?? "Course staff";
-  const links = detectLinks(announcement.message, courseId);
+  const links = useMemo(
+    () => (open ? detectLinks(announcement.message, courseId) : []),
+    [open, announcement.message, courseId],
+  );
+  const excerpt = useMemo(
+    () => (open ? "" : preview(announcement.message)),
+    [open, announcement.message],
+  );
 
   const when = announcement.postedAt === undefined ? undefined : formatAgo(announcement.postedAt, now);
 
@@ -75,7 +82,7 @@ export function AnnouncementRow({
           </span>
           {!open && (
             <span className="mt-[5px] line-clamp-2 max-w-[72ch] text-[13px] leading-[1.5] text-ink-3">
-              {preview(announcement.message)}
+              {excerpt}
             </span>
           )}
         </span>
@@ -113,7 +120,7 @@ export function AnnouncementRow({
       )}
     </article>
   );
-}
+});
 
 /** Assignments, pages and files the body points at, in document order. */
 function detectLinks(html: string | undefined, courseId: number): { to: string; label: string }[] {
@@ -137,12 +144,36 @@ function detectLinks(html: string | undefined, courseId: number): { to: string; 
   return out;
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
 /** Plain text of the body, cut at a word boundary past one line; CSS clamps the rest. */
 function preview(html: string | undefined, max = 240): string {
-  if (html === undefined) return "";
-  const text = new DOMParser()
-    .parseFromString(html, "text/html")
-    .body.textContent!.replace(/\s+/g, " ")
+  if (html === undefined || html === "") return "";
+  // Fast tag/entity strip avoids creating a full DOM document for every collapsed row.
+  const text = html
+    .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (full, ent: string) => {
+      const lower = ent.toLowerCase();
+      if (lower in HTML_ENTITIES) return HTML_ENTITIES[lower];
+      if (lower.startsWith("#x")) {
+        const cp = Number.parseInt(lower.slice(2), 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      if (lower.startsWith("#")) {
+        const cp = Number.parseInt(lower.slice(1), 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      return full;
+    })
+    .replace(/\s+/g, " ")
     .trim();
   if (text.length <= max) return text;
   const cut = text.slice(0, max + 1);

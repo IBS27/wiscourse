@@ -102,24 +102,32 @@ export const dispatchTripwire = internalMutation({
       .query("syncSchedule")
       .withIndex("by_dueAt", (q) => q.lte("dueAt", now))
       .take(TRIPWIRE_BATCH);
-    for (const row of due) {
-      const credential = await ctx.db
-        .query("canvasCredentials")
-        .withIndex("by_user", (q) => q.eq("userId", row.userId))
-        .unique();
-      if (credential?.status !== "active") {
-        await ctx.db.delete(row._id);
-        continue;
-      }
-      const active = row.activeUntil !== undefined && row.activeUntil > now;
-      await ctx.db.patch(row._id, {
-        dueAt: nextTripwireAt(now, active),
-        lastDispatchedAt: now,
-      });
-      await syncPool.enqueueAction(ctx, internal.sync.tripwireUser, {
-        userId: row.userId,
-      });
-    }
+    const credentials = await Promise.all(
+      due.map((row) =>
+        ctx.db
+          .query("canvasCredentials")
+          .withIndex("by_user", (q) => q.eq("userId", row.userId))
+          .unique(),
+      ),
+    );
+    await Promise.all(
+      due.map(async (row, i) => {
+        if (credentials[i]?.status !== "active") {
+          await ctx.db.delete(row._id);
+          return;
+        }
+        const active = row.activeUntil !== undefined && row.activeUntil > now;
+        await Promise.all([
+          ctx.db.patch(row._id, {
+            dueAt: nextTripwireAt(now, active),
+            lastDispatchedAt: now,
+          }),
+          syncPool.enqueueAction(ctx, internal.sync.tripwireUser, {
+            userId: row.userId,
+          }),
+        ]);
+      }),
+    );
     if (due.length === TRIPWIRE_BATCH) {
       await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, {});
     }
@@ -128,20 +136,28 @@ export const dispatchTripwire = internalMutation({
 });
 
 export const dispatchFullSync = internalMutation({
-  args: {},
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, args) => {
     if (process.env.WISCOURSE_BACKGROUND_SYNC === "false") return null;
-    const userIds: string[] = await ctx.runQuery(
-      internal.syncStore.listActiveUserIds,
-      {},
+    const batch = await ctx.db
+      .query("canvasCredentials")
+      .withIndex("by_status", (q) => q.eq("status", "active"))
+      .paginate({ cursor: args.cursor ?? null, numItems: TRIPWIRE_BATCH });
+    const dueAt = Date.now() + DISPATCH_TICK_MS;
+    await Promise.all(
+      batch.page.map(async (credential) => {
+        // Self-healing: an account missing from the tripwire queue rejoins it.
+        await ensureSyncSchedule(ctx, credential.userId, { dueAt });
+        await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, {
+          userId: credential.userId,
+        });
+      }),
     );
-    for (const userId of userIds) {
-      // Self-healing: an account missing from the tripwire queue rejoins it.
-      await ensureSyncSchedule(ctx, userId, {
-        dueAt: Date.now() + DISPATCH_TICK_MS,
+    if (!batch.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sync.dispatchFullSync, {
+        cursor: batch.continueCursor,
       });
-      await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, { userId });
     }
     return null;
   },
@@ -425,7 +441,6 @@ async function runDeltaSync(
       sinceMs,
     });
     await syncCourseContent(ctx, userId, client, courseId, { full: false });
-    await ctx.runAction(internal.courseStaff.refresh, {userId,courseCanvasId:courseId});
   }
 
   await syncAnnouncements(ctx, userId, client, courseIds, sinceMs);

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Link } from "@tanstack/react-router";
 import type { FeedItem } from "../../../convex/inbox";
 import { formatAgo } from "@/lib/dates";
@@ -9,7 +10,7 @@ import { FEED_ICON } from "./format";
 import { WordTruncate } from "./word-truncate";
 
 /** Unread gutter, icon, title, then "MATH 234 · Graded 10/10 · 2h". Unread rows carry a dot and a heavier title. */
-export function InboxRow({
+export const InboxRow = memo(function InboxRow({
   item,
   now,
   dueAt,
@@ -73,4 +74,4 @@ export function InboxRow({
       </span>
     </Link>
   );
-}
+});

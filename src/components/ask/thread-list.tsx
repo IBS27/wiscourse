@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { Archive, ArchiveRestore, ChevronRight, MessagesSquare, MoreHorizontal, Pencil, SquarePen, Trash2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { Dot, Kbd } from "@/components/app/bits";

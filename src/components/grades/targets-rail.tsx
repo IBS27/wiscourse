@@ -56,6 +56,7 @@ export function TargetsRail({
   );
   const here =
     summary.score === undefined ? undefined : letterFor(summary.score, scheme);
+  const hereIndex = here === undefined ? -1 : scheme.findIndex((e) => e.name === here);
 
   const edits = useMemo(() => {
     const byId = new Map(
@@ -86,7 +87,7 @@ export function TargetsRail({
       <div>
         {targets.map(({ entry, needed }, index) => {
           const current = here === entry.name;
-          const below = here !== undefined && index > scheme.findIndex((e) => e.name === here);
+          const below = hereIndex >= 0 && index > hereIndex;
           return (
             <div
               key={`${entry.name}-${entry.value}`}

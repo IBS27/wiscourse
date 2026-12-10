@@ -28,6 +28,37 @@ describe("zones", () => {
     expect(dayKeyIn(Date.UTC(2026, 8, 11, 3, 30), "UTC")).toBe("2026-09-11");
     expect(dayKeyIn(Date.UTC(2026, 8, 11, 3, 30), CHICAGO)).toBe("2026-09-10");
   });
+
+  it("matches Intl across DST transition hours and non-hour offset zones", () => {
+    // Spring-forward (2026-03-08 08:00 UTC) and fall-back (2026-11-01 07:00 UTC) in Chicago,
+    // plus half-hour (Asia/Kolkata) and 45-minute (Pacific/Chatham) offsets.
+    const samples = [
+      Date.UTC(2026, 2, 8, 6, 30),
+      Date.UTC(2026, 2, 8, 7, 59),
+      Date.UTC(2026, 2, 8, 8, 0),
+      Date.UTC(2026, 2, 8, 9, 15),
+      Date.UTC(2026, 10, 1, 5, 30),
+      Date.UTC(2026, 10, 1, 6, 30),
+      Date.UTC(2026, 10, 1, 7, 30),
+      Date.UTC(2026, 6, 15, 18, 45),
+    ];
+    for (const tz of [CHICAGO, "Europe/London", "Asia/Kolkata", "Pacific/Chatham"]) {
+      const fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      });
+      for (const ms of samples) {
+        const parts = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+        expect(dayKeyIn(ms, tz)).toBe(`${parts.year}-${parts.month}-${parts.day}`);
+        expect(minuteOfDayIn(ms, tz)).toBe((Number(parts.hour) % 24) * 60 + Number(parts.minute));
+      }
+    }
+  });
 });
 
 describe("expandMeetings", () => {

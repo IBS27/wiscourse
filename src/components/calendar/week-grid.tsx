@@ -4,7 +4,7 @@
 // an hour before the week's first block, whichever is earlier. A week with
 // nothing timed shows a short note under the bands instead of empty hours.
 
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CalendarClock, ChevronUp, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { TodoItem } from "../../../convex/todos";
@@ -214,6 +214,14 @@ function WeekTimeline({
   const showNow = days.includes(todayKey);
   useTimelineScroll(scrollRef, gridScrollTop(first, bounds), bounds.pxPerHour);
 
+  const laidOutByDay = useMemo(() => {
+    const map = new Map<string, LaidOutBlock[]>();
+    for (const day of days) {
+      map.set(day, layoutBlocks(models.get(day)?.blocks ?? []));
+    }
+    return map;
+  }, [days, models]);
+
   return (
     <div
       ref={scrollRef}
@@ -237,7 +245,7 @@ function WeekTimeline({
       {days.map((day) => {
         const isToday = day === todayKey;
         const isPast = day < todayKey;
-        const blocks = layoutBlocks(models.get(day)?.blocks ?? []);
+        const blocks = laidOutByDay.get(day) ?? [];
         return (
           <div
             key={day}

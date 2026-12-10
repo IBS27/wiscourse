@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Search } from "lucide-react";
 import { ProfileMenu } from "./profile-menu";
 import { openSearch } from "@/lib/search-context";
+import { useIsMobile } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
 /**
@@ -73,6 +74,8 @@ export function HeaderTitle({
 
 /** Phones only: the same right slot on every top-level page — search, then the account. */
 export function MobileHeaderSlot() {
+  const mobile = useIsMobile();
+  if (!mobile) return null;
   return (
     <div className="flex shrink-0 items-center gap-2 md:hidden">
       <button type="button" aria-label="Search" onClick={() => openSearch()} className={HEADER_BUTTON}>

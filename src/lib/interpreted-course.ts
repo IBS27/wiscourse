@@ -42,21 +42,40 @@ export function usableInterpretation(
     addsStructure(state.map, state.resources)
   );
 }
+export interface ResourceIndex {
+  byId: Map<string, MapResource>;
+  modulesById: Map<number, ModuleWithItems>;
+  itemsById: Map<number, ModuleWithItems["items"][number]>;
+}
+
+export function buildResourceIndex(
+  resources: MapResource[],
+  modules: ModuleWithItems[],
+): ResourceIndex {
+  const byId = new Map<string, MapResource>();
+  for (const r of resources) byId.set(r.id, r);
+  const modulesById = new Map<number, ModuleWithItems>();
+  const itemsById = new Map<number, ModuleWithItems["items"][number]>();
+  for (const m of modules) {
+    modulesById.set(m.canvasId, m);
+    for (const i of m.items) itemsById.set(i.canvasId, i);
+  }
+  return { byId, modulesById, itemsById };
+}
+
 export function sectionResources(
   ids: string[],
   resources: MapResource[],
   modules: ModuleWithItems[],
   courseId: string,
+  index?: ResourceIndex,
 ): MapResource[] {
-  const byId = new Map(resources.map((r) => [r.id, r]));
-  const items = new Map(
-    modules.flatMap((m) => m.items.map((i) => [i.canvasId, i] as const)),
-  );
+  const { byId, modulesById, itemsById } = index ?? buildResourceIndex(resources, modules);
   const result: MapResource[] = [];
   const seen = new Set<string>();
   const add = (id: string) => {
     const module = id.startsWith("module:")
-      ? modules.find((m) => m.canvasId === Number(id.slice(7)))
+      ? modulesById.get(Number(id.slice(7)))
       : undefined;
     if (module && module.state !== "locked") {
       module.items.forEach((i) => add(`item:${i.canvasId}`));
@@ -64,7 +83,7 @@ export function sectionResources(
     }
     let r = byId.get(id);
     const item = id.startsWith("item:")
-      ? items.get(Number(id.slice(5)))
+      ? itemsById.get(Number(id.slice(5)))
       : undefined;
     if (item) {
       if (item.type === "SubHeader" || item.published === false) return;

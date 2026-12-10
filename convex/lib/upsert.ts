@@ -12,6 +12,7 @@ import { removeSearchEntry, updateSearchEntry } from "./searchEntries";
 import schema from "../schema";
 import { sameValue } from "./equality";
 import { isListSource, syncListSummary, removeListSummary, type ListSource } from "./listSummaries";
+import { parseSyllabusFacts } from "./syllabusFacts";
 
 // Convex's index-builder types don't distribute over a union of table
 // names, so the two shared indexes are typed structurally here. Every
@@ -26,6 +27,9 @@ type UserCourseRange = {
     eq(field: "courseCanvasId", value: number): IndexRange;
   };
 };
+type UserRange = {
+  eq(field: "userId", value: string): IndexRange;
+};
 type SyncedDoc = { _id: unknown; canvasId: number };
 
 type SyncedTableNames = {
@@ -37,6 +41,15 @@ export type UpsertRow<T extends SyncedTableNames> = Omit<
   WithoutSystemFields<Doc<T>>,
   "userId" | "syncedAt"
 >;
+
+export interface UpsertOptions<T extends SyncedTableNames> {
+  /** Preloaded existing rows keyed by canvasId (avoids per-row DB lookups). */
+  existingByCanvasId?: Map<number, Doc<T>>;
+  /** When set, loads all rows for this course in a single scan and prunes omitted ids if `prune` is true. */
+  courseCanvasId?: number;
+  /** Delete rows in `courseCanvasId` (or all user rows for `courses`) not present in `rows`. */
+  prune?: boolean;
+}
 
 /**
  * Rows are normalized snapshots: omitted optional source fields are cleared.
@@ -50,26 +63,83 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
   userId: string,
   rows: ReadonlyArray<UpsertRow<T>>,
   beforeWrite?: (existing: Doc<T> | null, next: UpsertRow<T>) => Promise<void>,
-): Promise<void> {
+  options?: UpsertOptions<T>,
+): Promise<number[]> {
   const now = Date.now();
   const courseActivity = new Map<string, boolean>();
   const changedCourses = new Set<number>();
+  const schemaKeys = Object.keys(schema.tables[table].validator.fields).filter(
+    (key) =>
+      key !== "syncedAt" &&
+      key !== "userId" &&
+      !(table === "courses" && (key === "verifiedInstructors" || key === "syllabusFacts")),
+  );
+
+  // Batch-load existing rows once instead of N sequential index lookups.
+  let existingMap = options?.existingByCanvasId;
+  let loadedCourseRows: Doc<T>[] | undefined;
+  if (existingMap === undefined) {
+    if (options?.courseCanvasId !== undefined && (options.prune || rows.length >= 4)) {
+      loadedCourseRows = (await ctx.db
+        .query(table)
+        .withIndex("by_user_course", (q) =>
+          (q as unknown as UserCourseRange)
+            .eq("userId", userId)
+            .eq("courseCanvasId", options.courseCanvasId!),
+        )
+        .collect()) as Doc<T>[];
+      existingMap = new Map(loadedCourseRows.map((r) => [(r as unknown as SyncedDoc).canvasId, r]));
+    } else if (table === "courses" && (options?.prune || rows.length >= 4)) {
+      loadedCourseRows = (await ctx.db
+        .query(table)
+        .withIndex("by_user", (q) => (q as unknown as UserRange).eq("userId", userId))
+        .collect()) as Doc<T>[];
+      existingMap = new Map(loadedCourseRows.map((r) => [(r as unknown as SyncedDoc).canvasId, r]));
+    } else if (rows.length > 0) {
+      const ids = rows.map((row) => (row as unknown as SyncedDoc).canvasId);
+      const fetched = (await Promise.all(
+        ids.map((canvasId) =>
+          ctx.db
+            .query(table)
+            .withIndex("by_user_canvasId", (q) =>
+              (q as unknown as UserCanvasIdRange).eq("userId", userId).eq("canvasId", canvasId),
+            )
+            .unique(),
+        ),
+      )) as Array<Doc<T> | null>;
+      existingMap = new Map();
+      for (let i = 0; i < fetched.length; i++) {
+        const doc = fetched[i];
+        if (doc !== null) existingMap.set(ids[i], doc);
+      }
+    } else {
+      existingMap = new Map();
+    }
+  }
+
+  const reactivatedCourses = new Set<number>();
+  const postWrites: Array<Promise<void>> = [];
+
   for (const row of rows) {
     const canvasId = (row as unknown as SyncedDoc).canvasId;
-    const existing = (await ctx.db
-      .query(table)
-      .withIndex("by_user_canvasId", (q) =>
-        (q as unknown as UserCanvasIdRange)
-          .eq("userId", userId)
-          .eq("canvasId", canvasId),
-      )
-      .unique()) as Doc<T> | null;
+    const existing = existingMap.get(canvasId) ?? null;
     const fields: Record<string, unknown> = {};
     const incoming = row as Record<string, unknown>;
-    for (const key of Object.keys(schema.tables[table].validator.fields)) {
-      if (key === "syncedAt" || key === "userId" ||
-        (table === "courses" && key === "verifiedInstructors")) continue;
+    for (let i = 0; i < schemaKeys.length; i++) {
+      const key = schemaKeys[i];
       fields[key] = incoming[key];
+    }
+    if (table === "courses") {
+      const previous = existing as Doc<"courses"> | null;
+      const nextBody = fields.syllabusBody as string | undefined;
+      if (previous !== null && previous.syllabusBody === nextBody && previous.syllabusFacts !== undefined) {
+        fields.syllabusFacts = previous.syllabusFacts;
+      } else {
+        fields.syllabusFacts = parseSyllabusFacts(nextBody);
+      }
+      if (previous?.enrollmentState === "completed" && fields.enrollmentState !== "completed") {
+        reactivatedCourses.add(canvasId);
+      }
     }
     if (table === "pages" && incoming.body === undefined) {
       const previous = existing as Doc<"pages"> | null;
@@ -89,30 +159,76 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
       };
     }
     const doc = { ...fields, userId } as unknown as WithoutSystemFields<Doc<T>>;
-    await beforeWrite?.(existing, doc as UpsertRow<T>);
+    if (beforeWrite) await beforeWrite(existing, doc as UpsertRow<T>);
     if (sourceChanged(table, existing, { ...existing, ...doc })) {
       const source = doc as { courseCanvasId?: number; canvasId?: number };
       const courseId = table === "courses" ? source.canvasId : source.courseCanvasId;
       if (courseId !== undefined) changedCourses.add(courseId);
     }
-    const changed = existing === null || Object.entries(fields).some(([key, value]) =>
-      !sameValue((existing as Record<string, unknown>)[key], value));
-    let saved = existing;
-    if (changed) {
-      if (existing) await ctx.db.patch(existing._id, { ...doc, syncedAt: now });
-      else {
-        const id = await ctx.db.insert(table, { ...doc, syncedAt: now });
-        if (isListSource(table)) saved = await ctx.db.get(id) as Doc<T>;
+    let changed = existing === null;
+    if (!changed) {
+      const existingRec = existing as Record<string, unknown>;
+      for (const key in fields) {
+        if (!sameValue(existingRec[key], fields[key])) {
+          changed = true;
+          break;
+        }
       }
     }
-    if (isListSource(table) && saved) {
-      await syncListSummary(ctx, table, { ...saved, ...doc } as unknown as Doc<ListSource>);
+    if (changed) {
+      postWrites.push(
+        (async () => {
+          let saved = existing;
+          if (existing) {
+            await ctx.db.patch(existing._id, { ...doc, syncedAt: now });
+          } else {
+            const id = await ctx.db.insert(table, { ...doc, syncedAt: now });
+            if (isListSource(table)) saved = (await ctx.db.get(id)) as Doc<T>;
+          }
+          const sideTasks: Array<Promise<void>> = [];
+          if (isListSource(table) && saved) {
+            sideTasks.push(
+              syncListSummary(ctx, table, { ...saved, ...doc } as unknown as Doc<ListSource>),
+            );
+          }
+          sideTasks.push(updateSearchEntry(ctx, table, doc, courseActivity));
+          await Promise.all(sideTasks);
+        })(),
+      );
     }
-    // Reconcile the small search projection even on a replay: a course may
-    // have become active again since its child search entries were pruned.
-    await updateSearchEntry(ctx, table, doc, courseActivity);
   }
-  for (const courseId of changedCourses) await touchInterpretation(ctx, userId, courseId);
+
+  if (postWrites.length > 0) await Promise.all(postWrites);
+
+  const deleted: number[] = [];
+  if (options?.prune && options.courseCanvasId !== undefined && loadedCourseRows !== undefined) {
+    const keep = new Set(rows.map((r) => (r as unknown as SyncedDoc).canvasId));
+    const toDelete = loadedCourseRows.filter(
+      (r) => !keep.has((r as unknown as SyncedDoc).canvasId),
+    );
+    if (toDelete.length > 0) {
+      await Promise.all(
+        toDelete.map(async (row) => {
+          const canvasId = (row as unknown as SyncedDoc).canvasId;
+          deleted.push(canvasId);
+          await Promise.all([
+            removeListSummary(ctx, table, userId, canvasId),
+            ctx.db.delete(row._id),
+            removeSearchEntry(ctx, table, userId, canvasId),
+          ]);
+        }),
+      );
+      if (sourceChanged(table, null, {})) changedCourses.add(options.courseCanvasId);
+    }
+  }
+
+  if (changedCourses.size > 0) {
+    await Promise.all(
+      [...changedCourses].map((courseId) => touchInterpretation(ctx, userId, courseId)),
+    );
+  }
+  void reactivatedCourses;
+  return deleted;
 }
 
 /**
@@ -127,7 +243,6 @@ export async function pruneCourseRows<T extends SyncedTableNames>(
   keepCanvasIds: ReadonlyArray<number>,
 ): Promise<number[]> {
   const keep = new Set(keepCanvasIds);
-  const deleted: number[] = [];
   const rows = (await ctx.db
     .query(table)
     .withIndex("by_user_course", (q) =>
@@ -136,15 +251,19 @@ export async function pruneCourseRows<T extends SyncedTableNames>(
         .eq("courseCanvasId", courseCanvasId),
     )
     .collect()) as Doc<T>[];
-  for (const row of rows) {
-    const canvasId = (row as unknown as SyncedDoc).canvasId;
-    if (!keep.has(canvasId)) {
-      await removeListSummary(ctx, table, userId, canvasId);
-      await ctx.db.delete(row._id);
-      await removeSearchEntry(ctx, table, userId, canvasId);
-      deleted.push(canvasId);
-    }
-  }
-  if (deleted.length > 0 && sourceChanged(table, null, {})) await touchInterpretation(ctx, userId, courseCanvasId);
+  const toDelete = rows.filter((row) => !keep.has((row as unknown as SyncedDoc).canvasId));
+  if (toDelete.length === 0) return [];
+  const deleted = toDelete.map((row) => (row as unknown as SyncedDoc).canvasId);
+  await Promise.all(
+    toDelete.map(async (row) => {
+      const canvasId = (row as unknown as SyncedDoc).canvasId;
+      await Promise.all([
+        removeListSummary(ctx, table, userId, canvasId),
+        ctx.db.delete(row._id),
+        removeSearchEntry(ctx, table, userId, canvasId),
+      ]);
+    }),
+  );
+  if (sourceChanged(table, null, {})) await touchInterpretation(ctx, userId, courseCanvasId);
   return deleted;
 }

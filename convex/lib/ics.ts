@@ -46,7 +46,6 @@ export function icsEscape(text: string): string {
 }
 
 const MAX_LINE_OCTETS = 75;
-const encoder = new TextEncoder();
 
 /**
  * RFC 5545 §3.1: a content line is at most 75 octets; longer ones continue
@@ -54,20 +53,48 @@ const encoder = new TextEncoder();
  * inside a surrogate pair) and are measured in UTF-8 bytes.
  */
 function fold(line: string): string {
+  // Fast check: short ASCII-only lines never need folding.
+  const len = line.length;
+  if (len <= MAX_LINE_OCTETS) {
+    let ascii = true;
+    for (let i = 0; i < len; i++) {
+      if (line.charCodeAt(i) >= 0x80) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii) return line;
+  }
+
   const lines: string[] = [];
-  let current = "";
+  let start = 0;
   let octets = 0;
-  for (const char of line) {
-    const size = encoder.encode(char).length;
+  let prefix = "";
+  for (let i = 0; i < len; ) {
+    const code = line.charCodeAt(i);
+    let step = 1;
+    let size: number;
+    if (code < 0x80) {
+      size = 1;
+    } else if (code < 0x800) {
+      size = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      // Surrogate pair (4 UTF-8 bytes).
+      step = 2;
+      size = 4;
+    } else {
+      size = 3;
+    }
     if (octets + size > MAX_LINE_OCTETS) {
-      lines.push(current);
-      current = " ";
+      lines.push(prefix + line.slice(start, i));
+      prefix = " ";
+      start = i;
       octets = 1;
     }
-    current += char;
     octets += size;
+    i += step;
   }
-  lines.push(current);
+  lines.push(prefix + line.slice(start));
   return lines.join("\r\n");
 }
 

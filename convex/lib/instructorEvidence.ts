@@ -19,6 +19,15 @@ export function identifyInstructors(
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
+  const staffIndex = staff.map((person) => {
+    const parts = words(person.name);
+    return {
+      person,
+      first: parts[0],
+      last: parts[parts.length - 1],
+      emailLower: person.email?.toLowerCase(),
+    };
+  });
   const found = new Map<string, StaffMember>();
   let contactUntil = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -39,17 +48,19 @@ export function identifyInstructors(
     if (/^(?:instructors?|lecturers?)\s*:\s*$/i.test(line))
       evidence += " " + (lines[i + 1] ?? "");
     evidence = evidence.split(/\b(?:TAs?|teaching assistants?)\s*:/i)[0];
-    const tokens = words(evidence);
-    const matches = staff.filter((person) => {
-      const parts = words(person.name);
-      return (
-        (person.email &&
-          evidence.toLowerCase().includes(person.email.toLowerCase())) ||
-        (tokens.includes(parts.at(-1)!) &&
-          (tokens.includes(parts[0]) ||
-            /\b(?:dr|professor)\.?\s+/i.test(evidence)))
-      );
-    });
+    const evidenceLower = evidence.toLowerCase();
+    const tokenSet = new Set(words(evidence));
+    const hasTitle = /\b(?:dr|professor)\.?\s+/i.test(evidence);
+    const matches: StaffMember[] = [];
+    for (let s = 0; s < staffIndex.length; s++) {
+      const entry = staffIndex[s];
+      if (
+        (entry.emailLower !== undefined && evidenceLower.includes(entry.emailLower)) ||
+        (tokenSet.has(entry.last) && (tokenSet.has(entry.first) || hasTitle))
+      ) {
+        matches.push(entry.person);
+      }
+    }
     if (matches.length === 0) {
       const name = evidence
         .replace(

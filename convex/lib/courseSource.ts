@@ -5,48 +5,42 @@ export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 /** Files whose text is extracted right after a full sync, not only on demand. */
 export const SYLLABUS_FILE = /syllabus/i;
 
+const SKIP_TAGS = new Set(["script", "style", "iframe", "form", "input", "img"]);
+const CELL_TAGS = new Set(["td", "th"]);
+const BLOCK_TAGS = new Set(["p", "div", "li", "tr", "h1", "h2", "h3", "h4", "br", "section"]);
+
 /** Text retains table boundaries, headings, and safe Canvas resource references. */
 export function courseText(html: string, courseId: number): string {
   const document = parseDocument(html);
+  const linkRe = new RegExp(
+    `^(?:https://[^/]+)?/courses/${courseId}/(pages|files|assignments)/([^/?#]+)`,
+  );
   const walk = (node: (typeof document.children)[number]): string => {
     if (node.type === "text") return node.data;
     if (!("attribs" in node))
       return "children" in node ? node.children.map(walk).join("") : "";
-    if (
-      ["script", "style", "iframe", "form", "input", "img"].includes(node.name)
-    )
-      return "";
-    const text = node.children.map(walk).join("");
-    if (node.name === "a") {
-      const href = node.attribs.href ?? "";
-      const match = new RegExp(
-        `^(?:https://[^/]+)?/courses/${courseId}/(pages|files|assignments)/([^/?#]+)`,
-      ).exec(href);
-      return match
-        ? `${text} [${match[1] === "pages" ? "page" : match[1] === "files" ? "file" : "assignment"}:${match[2]}]`
-        : text;
+    const tag = node.name;
+    if (SKIP_TAGS.has(tag)) return "";
+    let text = "";
+    const children = node.children;
+    for (let i = 0; i < children.length; i++) text += walk(children[i]);
+    if (tag === "a") {
+      const href = node.attribs.href;
+      if (href) {
+        const match = linkRe.exec(href);
+        if (match) {
+          return `${text} [${match[1] === "pages" ? "page" : match[1] === "files" ? "file" : "assignment"}:${match[2]}]`;
+        }
+      }
+      return text;
     }
-    if (["td", "th"].includes(node.name)) return `${text} | `;
-    if (
-      [
-        "p",
-        "div",
-        "li",
-        "tr",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "br",
-        "section",
-      ].includes(node.name)
-    )
-      return `${text}\n`;
+    if (CELL_TAGS.has(tag)) return `${text} | `;
+    if (BLOCK_TAGS.has(tag)) return `${text}\n`;
     return text;
   };
-  return document.children
-    .map(walk)
-    .join("")
+  let out = "";
+  for (let i = 0; i < document.children.length; i++) out += walk(document.children[i]);
+  return out
     .replace(/[ \t]+/g, " ")
     .replace(/\n\s*\n/g, "\n")
     .trim();

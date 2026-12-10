@@ -2,7 +2,7 @@
 // for the ones Canvas owns (sync is their only writer).
 
 import { useDraft, useDiscardDrafts } from "@/lib/drafts";
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
 import { useMutation } from "convex/react";
 import { Trash2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -10,7 +10,10 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { CanvasHtml } from "@/components/reader/canvas-html";
+
+const LazyCanvasHtml = lazy(() =>
+  import("@/components/reader/canvas-html").then((m) => ({ default: m.CanvasHtml })),
+);
 import {
   allDayKey,
   allDayStart,
@@ -286,7 +289,9 @@ function CanvasEventDetail({ event, onClose }: { event: CalendarEvent; onClose: 
         {event.description === undefined ? (
           <p className="text-[12.5px] text-ink-3">No description.</p>
         ) : (
-          <CanvasHtml html={event.description} courseId={courseId ?? 0} />
+          <Suspense fallback={null}>
+            <LazyCanvasHtml html={event.description} courseId={courseId ?? 0} />
+          </Suspense>
         )}
       </div>
       <div className="flex justify-between gap-2 border-t border-line px-4 py-3">

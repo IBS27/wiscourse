@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { BarChart3, ChevronLeft, ArrowUpRight, FlaskConical, RotateCcw } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import {
@@ -101,13 +101,17 @@ export function CourseGradebook({
 
   const base = useMemo(() => (book == null ? undefined : summarize(book)), [book]);
   const live = useMemo(
-    () => (book == null ? undefined : whatIfOn ? summarize(book, whatIf.edits) : summarize(book)),
-    [book, whatIfOn, whatIf.edits],
+    () => (book == null ? undefined : whatIfOn ? summarize(book, whatIf.edits) : base),
+    [book, whatIfOn, whatIf.edits, base],
   );
   const latest = useMemo(() => (book == null ? undefined : latestPosted(book)), [book]);
+  const scheme = useMemo(
+    () => (book == null ? undefined : schemeFor(book.course)),
+    [book],
+  );
 
   if (book === undefined) return <GradebookSkeleton embedded={embedded} />;
-  if (book === null || base === undefined || live === undefined) {
+  if (book === null || base === undefined || live === undefined || scheme === undefined) {
     return (
       <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
         <BarChart3 className="size-5 text-ink-3" aria-hidden />
@@ -116,7 +120,6 @@ export function CourseGradebook({
     );
   }
 
-  const scheme = schemeFor(book.course);
   const canvasScore = book.course.currentScore;
   // Canvas's own letter when it sends one; otherwise an estimate from the
   // grading scale, shown as such (dashed chip). Only the estimate depends

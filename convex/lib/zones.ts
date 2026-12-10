@@ -19,8 +19,14 @@ export interface ZonedParts {
   second: number;
 }
 
+const DAY_MS = 86_400_000;
+const MAX_OFFSET_CACHE_PER_ZONE = 2048;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const partsFormatters = new Map<string, Intl.DateTimeFormat>();
+// Per timezone, maps utcDay = Math.floor(ms / DAY_MS) to the constant UTC
+// offset in ms across that entire UTC day, or `null` if a DST transition occurs
+// during that UTC day (falling back to exact Intl.formatToParts).
+const utcDayOffsets = new Map<string, Map<number, number | null>>();
 
 function partsFormatter(timeZone: string): Intl.DateTimeFormat {
   let formatter = partsFormatters.get(timeZone);
@@ -51,8 +57,7 @@ export function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
-/** The wall clock in `timeZone` at instant `ms`. */
-export function zonedParts(ms: number, timeZone: string): ZonedParts {
+function zonedPartsRaw(ms: number, timeZone: string): ZonedParts {
   const out: Partial<ZonedParts> = {};
   for (const part of partsFormatter(timeZone).formatToParts(new Date(ms))) {
     switch (part.type) {
@@ -82,13 +87,61 @@ export function zonedParts(ms: number, timeZone: string): ZonedParts {
   return out as ZonedParts;
 }
 
+function offsetAtRaw(ms: number, timeZone: string): number {
+  const p = zonedPartsRaw(ms, timeZone);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+function constantUtcDayOffset(utcDay: number, timeZone: string): number | null {
+  let zoneCache = utcDayOffsets.get(timeZone);
+  if (zoneCache === undefined) {
+    zoneCache = new Map();
+    utcDayOffsets.set(timeZone, zoneCache);
+  }
+  const cached = zoneCache.get(utcDay);
+  if (cached !== undefined) return cached;
+  if (zoneCache.size >= MAX_OFFSET_CACHE_PER_ZONE) zoneCache.clear();
+  const start = utcDay * DAY_MS;
+  const oStart = offsetAtRaw(start, timeZone);
+  const oEnd = offsetAtRaw(start + DAY_MS - 1000, timeZone);
+  const value = oStart === oEnd ? oStart : null;
+  zoneCache.set(utcDay, value);
+  return value;
+}
+
+/** The wall clock in `timeZone` at instant `ms`. */
+export function zonedParts(ms: number, timeZone: string): ZonedParts {
+  if (!Number.isFinite(ms)) return zonedPartsRaw(ms, timeZone);
+  const utcDay = Math.floor(ms / DAY_MS);
+  const offset = constantUtcDayOffset(utcDay, timeZone);
+  if (offset === null) return zonedPartsRaw(ms, timeZone);
+  const d = new Date(ms + offset);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    weekday: d.getUTCDay(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds(),
+  };
+}
+
 export function formatDayKey(year: number, month: number, day: number): string {
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const m = month < 10 ? `0${month}` : `${month}`;
+  const d = day < 10 ? `0${day}` : `${day}`;
+  return `${year}-${m}-${d}`;
 }
 
 export function parseDayKey(key: string): { year: number; month: number; day: number } {
-  const [year, month, day] = key.split("-").map(Number);
-  return { year, month, day };
+  const dash1 = key.indexOf("-");
+  const dash2 = key.indexOf("-", dash1 + 1);
+  return {
+    year: Number(key.slice(0, dash1)),
+    month: Number(key.slice(dash1 + 1, dash2)),
+    day: Number(key.slice(dash2 + 1)),
+  };
 }
 
 /** The day key of instant `ms` on the clock in `timeZone`. */
@@ -105,9 +158,10 @@ export function minuteOfDayIn(ms: number, timeZone: string): number {
 
 /** Offset of `timeZone` from UTC at instant `ms`, in ms (Chicago: negative). */
 function offsetAt(ms: number, timeZone: string): number {
-  const p = zonedParts(ms, timeZone);
-  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
-  return asUtc - Math.floor(ms / 1000) * 1000;
+  const utcDay = Math.floor(ms / DAY_MS);
+  const cached = constantUtcDayOffset(utcDay, timeZone);
+  if (cached !== null) return cached;
+  return offsetAtRaw(ms, timeZone);
 }
 
 /**
@@ -118,8 +172,10 @@ function offsetAt(ms: number, timeZone: string): number {
 export function zonedToUtc(key: string, minute: number, timeZone: string): number {
   const { year, month, day } = parseDayKey(key);
   const wall = Date.UTC(year, month - 1, day, 0, minute);
-  const first = wall - offsetAt(wall, timeZone);
-  return wall - offsetAt(first, timeZone);
+  const o1 = offsetAt(wall, timeZone);
+  const first = wall - o1;
+  const o2 = offsetAt(first, timeZone);
+  return o1 === o2 ? first : wall - o2;
 }
 
 // ── Pure day-key arithmetic (no zone involved) ────────────────────────────

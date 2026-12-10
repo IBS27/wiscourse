@@ -3,7 +3,7 @@
 // zone re-renders every date on screen through `useDisplayTimeZone()`.
 
 import { useEffect, useSyncExternalStore } from "react";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../convex/_generated/api";
 import { CAMPUS_TIME_ZONE, isValidTimeZone } from "../../convex/lib/zones";
 
@@ -11,9 +11,10 @@ export { CAMPUS_TIME_ZONE };
 
 let override: string | undefined;
 const listeners = new Set<() => void>();
+let cachedBrowserZone: string | undefined;
 
 export function browserTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return (cachedBrowserZone ??= Intl.DateTimeFormat().resolvedOptions().timeZone);
 }
 
 /** The zone in force for display: the override, else the browser's. */

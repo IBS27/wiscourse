@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { GroupResult, RowResult, Summary } from "../../../convex/lib/grades";
 import type { WhatIf } from "./what-if";
@@ -203,7 +203,7 @@ function GroupSection({
   );
 }
 
-function AssignmentRow({
+const AssignmentRow = memo(function AssignmentRow({
   result,
   row: grid,
   median,
@@ -310,7 +310,7 @@ function AssignmentRow({
       )}
     </div>
   );
-}
+});
 
 function Score({ parts }: { parts: ScoreParts }) {
   return (

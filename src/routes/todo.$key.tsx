@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { ArrowUpRight, ChevronLeft, SearchX } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -27,6 +27,17 @@ function TodoPage() {
   const { key } = Route.useParams();
   const ref = parseKey(key);
   const item = useQuery(api.todos.get, ref ? { ref } : "skip");
+
+  // Pre-subscribe description and submission panel in parallel with todos.get
+  // so TodoDetail renders without a 2-roundtrip waterfall.
+  useQuery(
+    api.todos.description,
+    ref && ref.kind !== "local" ? { kind: ref.kind, canvasId: ref.canvasId } : "skip",
+  );
+  useQuery(
+    api.submissions.panel,
+    ref?.kind === "assignment" ? { assignmentCanvasId: ref.canvasId } : "skip",
+  );
 
   // Canvas writes announcements as `discussion_topics/:id`, so a rewritten
   // link can land here for something that was never a todo.

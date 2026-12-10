@@ -19,6 +19,7 @@ import { parseSyllabusFacts } from "./lib/syllabusFacts";
 import { expandMeetings, MEETING_KIND_LABELS } from "./lib/meetings";
 import { CAMPUS_TIME_ZONE, addDaysKey, dayKeyIn, daysBetween, zonedToUtc } from "./lib/zones";
 import { WEEKDAYS, assertDayKey, clock, localIso, weekdayName } from "./lib/assistantTime";
+import { compactListsEnabled } from "./lib/listSummaries";
 import { DAY_MS } from "./lib/time";
 
 const READ_CHUNK = 8000;
@@ -26,16 +27,18 @@ const MAX_AGENDA_DAYS = 31;
 
 // ── Shared ────────────────────────────────────────────────────────────────
 
-async function coursesOf(ctx: QueryCtx, userId: string) {
+async function coursesOf(ctx: QueryCtx, userId: string, compact?: boolean) {
+  const useCompact = compact ?? (await compactListsEnabled(ctx));
   const [courses, prefs] = await Promise.all([
-    ctx.db.query("courses").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
+    ctx.db.query(useCompact ? "courseSummaries" : "courses").withIndex("by_user", (q) => q.eq("userId", userId)).collect(),
     ctx.db.query("coursePrefs").withIndex("by_user_course", (q) => q.eq("userId", userId)).collect(),
   ]);
   const prefBy = new Map(prefs.map((p) => [p.courseCanvasId, p]));
   const sets = classifyCourses(courses, Date.now());
   const active = [...sets.current, ...sets.other];
-  const label = (c: Doc<"courses">) => prefBy.get(c.canvasId)?.nickname ?? shortCode(c) ?? c.name;
-  return { all: courses, active, current: sets.current, prefBy, label };
+  const label = (c: { canvasId: number; name: string; courseCode: string }) =>
+    prefBy.get(c.canvasId)?.nickname ?? shortCode(c) ?? c.name;
+  return { all: courses, active, current: sets.current, prefBy, label, compact: useCompact };
 }
 
 function shortCode(c: { name: string; courseCode: string }): string | undefined {
@@ -147,13 +150,14 @@ export const agenda = internalQuery({
     const end = zonedToUtc(addDaysKey(args.to, 1), 0, tz);
     const courses = await coursesOf(ctx, args.userId);
     const byId = new Map(courses.all.map((c) => [c.canvasId, c]));
+    const activeIds = new Set(courses.active.map((c) => c.canvasId));
     const label = (id: number | undefined) => {
       const c = id === undefined ? undefined : byId.get(id);
       return c === undefined ? undefined : courses.label(c);
     };
 
     const [items, events, meetings] = await Promise.all([
-      buildList(ctx, args.userId, { from: start, to: end }),
+      buildList(ctx, args.userId, { from: start, to: end }, { compact: courses.compact, activeIds }),
       ctx.db
         .query("calendarEvents")
         .withIndex("by_user_startAt", (q) =>
@@ -162,7 +166,6 @@ export const agenda = internalQuery({
         .collect(),
       ctx.db.query("courseMeetings").withIndex("by_user", (q) => q.eq("userId", args.userId)).collect(),
     ]);
-    const activeIds = new Set(courses.active.map((c) => c.canvasId));
     const classes = expandMeetings(
       meetings.filter((m) => activeIds.has(m.courseCanvasId)),
       start,
@@ -291,7 +294,7 @@ export const course = internalQuery({
           term: c.term,
           href: href.course(cid),
           instructors: (c.verifiedInstructors ?? c.instructors)?.map((i) => `${i.name} (${i.role === "ta" ? "TA" : "instructor"})${i.email ? ` ${i.email}` : ""}`),
-          syllabusFacts: parseSyllabusFacts(c.syllabusBody),
+          syllabusFacts: c.syllabusFacts ?? parseSyllabusFacts(c.syllabusBody),
           hasSyllabus: Boolean(c.syllabusBody),
           classMeetingTimesIn: `${CAMPUS_TIME_ZONE} (campus clock)`,
           classMeetings: meetings.map((m) => ({
@@ -305,14 +308,17 @@ export const course = internalQuery({
         };
       }
       case "assignments": {
-        const rows = await ctx.db
-          .query("assignments")
-          .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
-          .collect();
-        const groups = await ctx.db
-          .query("assignmentGroups")
-          .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
-          .collect();
+        const compact = await compactListsEnabled(ctx);
+        const [rows, groups] = await Promise.all([
+          ctx.db
+            .query(compact ? "assignmentSummaries" : "assignments")
+            .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+            .collect(),
+          ctx.db
+            .query("assignmentGroups")
+            .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+            .collect(),
+        ]);
         const groupName = new Map(groups.map((g) => [g.canvasId, g.groupWeight ? `${g.name} (${g.groupWeight}%)` : g.name]));
         return {
           course: c.name,
@@ -337,8 +343,9 @@ export const course = internalQuery({
         };
       }
       case "announcements": {
+        const compact = await compactListsEnabled(ctx);
         const rows = await ctx.db
-          .query("discussions")
+          .query(compact ? "discussionSummaries" : "discussions")
           .withIndex("by_user_course_announcement_postedAt", (q) =>
             q.eq("userId", userId).eq("courseCanvasId", cid).eq("isAnnouncement", true),
           )
@@ -351,7 +358,7 @@ export const course = internalQuery({
             title: a.title,
             posted: a.postedAt === undefined ? undefined : localIso(a.postedAt, tz),
             author: a.authorName,
-            excerpt: htmlText(a.message, cid).slice(0, 240),
+            excerpt: ("sourceId" in a ? (a.excerpt ?? "") : htmlText(a.message, cid)).slice(0, 240),
           })),
         };
       }
@@ -360,6 +367,12 @@ export const course = internalQuery({
           ctx.db.query("modules").withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid)).collect(),
           ctx.db.query("moduleItems").withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid)).collect(),
         ]);
+        const itemsByModule = new Map<number, typeof items>();
+        for (const item of items) {
+          const bucket = itemsByModule.get(item.moduleCanvasId);
+          if (bucket) bucket.push(item);
+          else itemsByModule.set(item.moduleCanvasId, [item]);
+        }
         return {
           course: c.name,
           modules: modules
@@ -368,8 +381,7 @@ export const course = internalQuery({
               id: m.canvasId,
               name: m.name,
               locked: m.state === "locked" || undefined,
-              items: items
-                .filter((i) => i.moduleCanvasId === m.canvasId)
+              items: (itemsByModule.get(m.canvasId) ?? [])
                 .sort((a, b) => a.position - b.position)
                 .map((i) => {
                   const read =
@@ -537,36 +549,36 @@ export const grades = internalQuery({
     const targets = args.courseCanvasId === undefined
       ? courses.current
       : [await courseOf(ctx, args.userId, args.courseCanvasId)];
-    const out = [];
-    for (const c of targets) {
-      const book = await buildGradebook(ctx, args.userId, c, courses.prefBy.get(c.canvasId));
-      const rows = book.groups.flatMap((g) => g.assignments.map((a) => ({ ...a, group: g.name })));
-      const graded = rows.filter((r) => r.postedAt !== undefined);
-      const total = book.course.hideFinalGrades
-        ? "hidden by instructor"
-        : book.course.currentGrade ?? (book.course.currentScore === undefined ? undefined : `${book.course.currentScore}%`);
-      if (args.courseCanvasId === undefined) {
-        out.push({ courseId: c.canvasId, course: courses.label(c), current: total, graded: graded.length, total: rows.length, href: href.grades(c.canvasId) });
-        continue;
-      }
-      out.push({
-        courseId: c.canvasId,
-        course: courses.label(c),
-        current: total,
-        href: href.grades(c.canvasId),
-        weights: book.course.applyAssignmentGroupWeights
-          ? book.groups.map((g) => `${g.name}: ${g.groupWeight ?? 0}%${g.dropLowest ? `, drop lowest ${g.dropLowest}` : ""}`)
-          : undefined,
-        assignments: rows.map((r) => ({
-          title: r.name,
-          group: r.group,
-          points: r.pointsPossible,
-          score: r.postedAt === undefined ? undefined : (r.excused ? "excused" : r.score ?? r.grade),
-          status: r.postedAt !== undefined ? undefined : r.missing ? "missing" : r.submittedAt !== undefined ? "submitted, not posted" : undefined,
-          median: r.postedAt === undefined ? undefined : r.median,
-        })),
-      });
-    }
+    const out = await Promise.all(
+      targets.map(async (c) => {
+        const book = await buildGradebook(ctx, args.userId, c, courses.prefBy.get(c.canvasId), courses.compact);
+        const rows = book.groups.flatMap((g) => g.assignments.map((a) => ({ ...a, group: g.name })));
+        const graded = rows.filter((r) => r.postedAt !== undefined);
+        const total = book.course.hideFinalGrades
+          ? "hidden by instructor"
+          : book.course.currentGrade ?? (book.course.currentScore === undefined ? undefined : `${book.course.currentScore}%`);
+        if (args.courseCanvasId === undefined) {
+          return { courseId: c.canvasId, course: courses.label(c), current: total, graded: graded.length, total: rows.length, href: href.grades(c.canvasId) };
+        }
+        return {
+          courseId: c.canvasId,
+          course: courses.label(c),
+          current: total,
+          href: href.grades(c.canvasId),
+          weights: book.course.applyAssignmentGroupWeights
+            ? book.groups.map((g) => `${g.name}: ${g.groupWeight ?? 0}%${g.dropLowest ? `, drop lowest ${g.dropLowest}` : ""}`)
+            : undefined,
+          assignments: rows.map((r) => ({
+            title: r.name,
+            group: r.group,
+            points: r.pointsPossible,
+            score: r.postedAt === undefined ? undefined : (r.excused ? "excused" : r.score ?? r.grade),
+            status: r.postedAt !== undefined ? undefined : r.missing ? "missing" : r.submittedAt !== undefined ? "submitted, not posted" : undefined,
+            median: r.postedAt === undefined ? undefined : r.median,
+          })),
+        };
+      }),
+    );
     return { courses: out, note: "Only posted grades are included. Never estimate an unposted score." };
   },
 });
@@ -607,8 +619,8 @@ function snippet(text: string, words: string[]): string {
 async function searchContent(
   ctx: QueryCtx,
   args: { userId: string; query: string; words: string[]; courseCanvasId?: number; timeZone: string },
-  active: Map<number, Doc<"courses">>,
-  label: (c: Doc<"courses">) => string,
+  active: Map<number, { canvasId: number; name: string; courseCode: string }>,
+  label: (c: { canvasId: number; name: string; courseCode: string }) => string,
 ): Promise<SearchHit[]> {
   const { userId, query, words, courseCanvasId: cid, timeZone: tz } = args;
   const scoped = <F extends { eq(field: "userId", value: string): F; eq(field: "courseCanvasId", value: number): F }>(f: F): F =>

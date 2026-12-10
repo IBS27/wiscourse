@@ -5,7 +5,8 @@
 
 import { useDraft, useDiscardDrafts } from "@/lib/drafts";
 import { useMemo, useState, type FormEvent } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Doc } from "../../../convex/_generated/dataModel";

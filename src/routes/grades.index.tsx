@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { BarChart3 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Gradebook } from "../../convex/lib/grades";

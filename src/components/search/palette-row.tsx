@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import { memo, type ComponentType, type ReactNode } from "react";
 import {
   ChevronDown,
   File,
@@ -44,7 +44,7 @@ export interface RowContext {
   now: number;
 }
 
-export function PaletteRow({
+export const PaletteRow = memo(function PaletteRow({
   entry,
   active,
   mobile,
@@ -103,7 +103,7 @@ export function PaletteRow({
       // the keymap, and "Show all" leaves the palette open.
       onMouseDown={(e) => e.preventDefault()}
       onClick={onActivate}
-      onMouseMove={onHover}
+      onMouseEnter={onHover}
       style={courseStyle(context.courseColor)}
       className={cn(
         "flex cursor-pointer items-center gap-3 rounded-lg px-3 text-ink transition-colors duration-75",
@@ -143,7 +143,7 @@ export function PaletteRow({
       )}
     </div>
   );
-}
+});
 
 /** Emboldens the characters the query matched, in place. */
 function Highlight({ text, ranges }: { text: string; ranges: MatchRange[] }) {

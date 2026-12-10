@@ -1,6 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
 import type { FeedItem } from "../../../convex/inbox";
 import type { TodoItem } from "../../../convex/todos";
 import { Clock } from "lucide-react";
@@ -9,7 +7,7 @@ import { courseHref } from "@/lib/course-routes";
 import { formatDayShort, formatTime, formatWeekday, dayKeyOf } from "@/lib/dates";
 import { courseStyle, courseTitle, shortCode, type Course } from "@/lib/hooks";
 import { familyName } from "@/lib/instructors";
-import { useSeen } from "@/lib/seen";
+import type { useSeen } from "@/lib/seen";
 import { cn } from "@/lib/utils";
 
 /**
@@ -47,6 +45,8 @@ export function LedgerRow({
   color,
   todos,
   feed,
+  fresh,
+  seenFiles,
   now,
 }: {
   course: Course;
@@ -54,12 +54,10 @@ export function LedgerRow({
   /** The whole unified todo list; sliced to this course here. */
   todos: TodoItem[] | undefined;
   feed: FeedItem[] | undefined;
+  fresh: Array<{ canvasId: number; folderCanvasId?: number; at: number }> | undefined;
+  seenFiles: ReturnType<typeof useSeen>;
   now: number;
 }) {
-  // The query returns recent file IDs; it scans this course’s file records.
-  const fresh = useQuery(api.files.fresh, { courseCanvasId: course.canvasId });
-  const seenFiles = useSeen("file");
-
   const code = shortCode(course);
   const instructor = familyName(course.verifiedInstructors?.[0]);
 

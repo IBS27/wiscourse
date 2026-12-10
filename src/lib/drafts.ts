@@ -36,7 +36,7 @@ export function forgetKeptDrafts(owner: string | null) {
  */
 export class DraftStore {
   private values = new Map<string, unknown>();
-  private listeners = new Set<() => void>();
+  private listenersByKey = new Map<string, Set<() => void>>();
   private kept = new Set<string>();
   private live = false;
   private readonly owner: string | undefined;
@@ -48,10 +48,18 @@ export class DraftStore {
       this.kept.add(key);
     }
   }
-  subscribe = (notify: () => void) => {
-    this.listeners.add(notify);
-    return () => { this.listeners.delete(notify); };
-  };
+  subscribeKey(key: string, notify: () => void) {
+    let set = this.listenersByKey.get(key);
+    if (set === undefined) {
+      set = new Set();
+      this.listenersByKey.set(key, set);
+    }
+    set.add(notify);
+    return () => {
+      set.delete(notify);
+      if (set.size === 0) this.listenersByKey.delete(key);
+    };
+  }
   /**
    * Kept drafts reach storage only while the owner's session is mounted, so
    * work that finishes after a sign-out cannot write them back. Called per
@@ -75,9 +83,13 @@ export class DraftStore {
   update<T>(key: string, next: SetStateAction<T>) {
     const previous = this.values.get(key) as T;
     const value = typeof next === "function" ? (next as (value: T) => T)(previous) : next;
+    if (Object.is(previous, value) && this.values.has(key)) return;
     this.values.set(key, value);
     if (this.kept.has(key)) this.store();
-    for (const notify of this.listeners) notify();
+    const listeners = this.listenersByKey.get(key);
+    if (listeners !== undefined) {
+      for (const notify of listeners) notify();
+    }
   }
   /** Updates a draft only if it still exists; a discarded draft stays discarded. */
   revise<T>(key: string, next: (value: T) => T) {
@@ -133,7 +145,8 @@ function useDraftSlot(name: string) {
 
 export function useDraft<T>(name: string, initial: T | (() => T)) {
   const { store, key } = useDraftSlot(name);
-  const value = useSyncExternalStore(store.subscribe, () => store.read(key, initial));
+  const subscribe = useCallback((notify: () => void) => store.subscribeKey(key, notify), [store, key]);
+  const value = useSyncExternalStore(subscribe, () => store.read(key, initial));
   const setValue = useCallback((next: SetStateAction<T>) => store.update(key, next), [store, key]);
   return [value, setValue] as const;
 }
@@ -144,7 +157,8 @@ export function useDraft<T>(name: string, initial: T | (() => T)) {
  */
 export function useKeptDraft(name: string) {
   const { store, key } = useDraftSlot(name);
-  const value = useSyncExternalStore(store.subscribe, () => store.readKept(key));
+  const subscribe = useCallback((notify: () => void) => store.subscribeKey(key, notify), [store, key]);
+  const value = useSyncExternalStore(subscribe, () => store.readKept(key));
   const setValue = useCallback((next: SetStateAction<string>) => store.update(key, next), [store, key]);
   return [value, setValue] as const;
 }

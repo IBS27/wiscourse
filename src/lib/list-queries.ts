@@ -1,53 +1,28 @@
-import { useSyncExternalStore } from "react";
-import { useQuery } from "convex/react";
+import { useSharedClock } from "./clock";
+import { useStableQuery } from "./convex-query";
 import { api } from "../../convex/_generated/api";
 
-const MINUTE = 60_000;
-const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setTimeout> | undefined;
-const snapshot = () => Math.floor(Date.now() / MINUTE) * MINUTE;
+// Sliding list windows span 7–150 days; real data updates arrive immediately
+// via Convex reactivity, so a 15-minute clock bucket avoids tearing down and
+// re-executing list subscriptions every 60 seconds while still expiring old
+// tail items promptly. `useStableQuery` keeps previous data visible across
+// bucket transitions so skeletons never flash.
+const LIST_BUCKET_MS = 15 * 60_000;
 
-function notify() {
-  // Hidden tabs still receive real database updates. Avoid clock-only query
-  // executions while nothing is visible; visibilitychange catches up on return.
-  if (document.visibilityState === "hidden") return;
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  if (listeners.size === 1) {
-    const tick = () => {
-      notify();
-      timer = setTimeout(tick, MINUTE - Date.now() % MINUTE);
-    };
-    timer = setTimeout(tick, MINUTE - Date.now() % MINUTE);
-    window.addEventListener("focus", notify);
-    document.addEventListener("visibilitychange", notify);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) {
-      clearTimeout(timer);
-      window.removeEventListener("focus", notify);
-      document.removeEventListener("visibilitychange", notify);
-    }
-  };
-}
-
-/** One aligned clock for all list subscribers, including after tab sleep.
- * Shared arguments preserve subscription deduplication. Window membership
- * updates within one minute without relying on an unrelated sync write. */
 export function useListTime() {
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useSharedClock(LIST_BUCKET_MS);
 }
 
 export function useInboxFeed() {
   const now = useListTime();
-  return useQuery(api.inbox.feed, { now });
+  return useStableQuery(api.inbox.feed, { now });
 }
 
 export function useTodoList(range: { from?: number; to?: number } = {}) {
-  const now = useListTime();
-  return useQuery(api.todos.list, { ...range, now });
+  const hasExplicitWindow = range.from !== undefined && range.to !== undefined;
+  const now = useSharedClock(LIST_BUCKET_MS, !hasExplicitWindow);
+  return useStableQuery(
+    api.todos.list,
+    hasExplicitWindow ? { from: range.from, to: range.to } : { ...range, now },
+  );
 }
