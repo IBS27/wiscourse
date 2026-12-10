@@ -59,8 +59,11 @@ function InboxPage() {
       assignment: of("assignment"),
     };
   }, [scoped]);
-  const items =
-    search.type === undefined ? scoped : scoped.filter((f) => f.type === search.type);
+  const items = useMemo(
+    () => (search.type === undefined ? scoped : scoped.filter((f) => f.type === search.type)),
+    [scoped, search.type],
+  );
+  const grouped = useMemo(() => groupFeed(items, today, now), [items, today, now]);
 
   // Due dates for new-assignment rows: the feed carries points but no date.
   const dueByAssignment = useMemo(() => {
@@ -184,7 +187,7 @@ function InboxPage() {
                 </button>
               </Empty>
             ) : (
-              groupFeed(items, today, now).map((group) => (
+              grouped.map((group) => (
                 <section key={group.label} aria-label={group.label}>
                   <h2 className="flex items-baseline gap-2 pt-5 pr-4 pb-[6px] pl-6 text-[13px] font-semibold tracking-[-0.01em] text-ink md:pr-6 md:pl-8">
                     {group.label}

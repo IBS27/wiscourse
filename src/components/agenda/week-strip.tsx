@@ -1,10 +1,11 @@
+import { memo, useMemo } from "react";
 import type { TodoItem } from "../../../convex/todos";
 import { itemsByDay, weekDays } from "@/lib/agenda";
 import { formatWeekday } from "@/lib/dates";
 import { useCourses } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-export function WeekStrip({
+export const WeekStrip = memo(function WeekStrip({
   items,
   todayKey,
   now,
@@ -20,8 +21,8 @@ export function WeekStrip({
   compact?: boolean;
 }) {
   const { color } = useCourses();
-  const days = weekDays(todayKey);
-  const byDay = itemsByDay(items, days, todayKey, now);
+  const days = useMemo(() => weekDays(todayKey), [todayKey]);
+  const byDay = useMemo(() => itemsByDay(items, days, todayKey, now), [items, days, todayKey, now]);
 
   return (
     <div className={cn("grid grid-cols-7 gap-1 border-b border-line px-3 py-0 md:px-5 md:py-2", compact && "gap-1 px-3 pt-[2px]")}>
@@ -81,4 +82,4 @@ export function WeekStrip({
       })}
     </div>
   );
-}
+});

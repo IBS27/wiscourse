@@ -7,7 +7,7 @@
  * inherit each other's hypotheticals.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
 
 function storageKey(userId: string | null | undefined, courseCanvasId: number): string {
@@ -76,18 +76,46 @@ export function useWhatIf(courseCanvasId: number, known?: ReadonlySet<number>): 
     [stored, known],
   );
 
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingWrite = useRef<Map<number, number> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (persistTimer.current !== undefined) {
+        clearTimeout(persistTimer.current);
+        persistTimer.current = undefined;
+      }
+      if (pendingWrite.current !== null) {
+        write(key, pendingWrite.current);
+        pendingWrite.current = null;
+      }
+    };
+  }, [key]);
+
   const set = useCallback(
     (assignmentCanvasId: number, score: number | undefined) => {
       const next = new Map(edits);
       if (score === undefined) next.delete(assignmentCanvasId);
       else next.set(assignmentCanvasId, score);
-      write(key, next);
       setStored(next);
+      pendingWrite.current = next;
+      if (persistTimer.current !== undefined) clearTimeout(persistTimer.current);
+      persistTimer.current = setTimeout(() => {
+        persistTimer.current = undefined;
+        if (pendingWrite.current !== null) {
+          write(key, pendingWrite.current);
+          pendingWrite.current = null;
+        }
+      }, 250);
     },
     [edits, key],
   );
 
   const reset = useCallback(() => {
+    if (persistTimer.current !== undefined) {
+      clearTimeout(persistTimer.current);
+      persistTimer.current = undefined;
+    }
+    pendingWrite.current = null;
     write(key, new Map());
     setStored(new Map());
     setVersion((n) => n + 1);

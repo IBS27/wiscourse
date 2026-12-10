@@ -4,6 +4,7 @@ import {
   query,
   internalQuery,
   type ActionCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -30,8 +31,8 @@ export const tree = query({
   handler: async (ctx, args): Promise<FileTree> => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return { folders: [], files: [] };
-    const [folders, files] = [
-      await ctx.db
+    const [folders, files] = await Promise.all([
+      ctx.db
         .query("folders")
         .withIndex("by_user_course", (q) =>
           q
@@ -39,7 +40,7 @@ export const tree = query({
             .eq("courseCanvasId", args.courseCanvasId),
         )
         .collect(),
-      await ctx.db
+      ctx.db
         .query("files")
         .withIndex("by_user_course", (q) =>
           q
@@ -47,7 +48,7 @@ export const tree = query({
             .eq("courseCanvasId", args.courseCanvasId),
         )
         .collect(),
-    ];
+    ]);
     return {
       folders: folders.sort((a, b) => a.fullName.localeCompare(b.fullName)),
       files: files.sort((a, b) => a.displayName.localeCompare(b.displayName)),
@@ -56,6 +57,48 @@ export const tree = query({
 });
 
 const FRESH_WINDOW_MS = 14 * DAY_MS;
+
+async function freshFilesForCourse(
+  ctx: QueryCtx,
+  userId: string,
+  courseCanvasId: number,
+  since: number,
+) {
+  const [recent, undated] = await Promise.all([
+    ctx.db
+      .query("files")
+      .withIndex("by_user_course_updatedAt", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("courseCanvasId", courseCanvasId)
+          .gte("updatedAt", since),
+      )
+      .collect(),
+    ctx.db
+      .query("files")
+      .withIndex("by_user_course_updatedAt", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("courseCanvasId", courseCanvasId)
+          .eq("updatedAt", undefined),
+      )
+      .collect(),
+  ]);
+  const out: Array<{ canvasId: number; folderCanvasId?: number; at: number }> = [];
+  for (const file of recent) {
+    const at = file.updatedAt ?? file.modifiedAt;
+    if (file.hidden !== true && at !== undefined && at >= since) {
+      out.push({ canvasId: file.canvasId, folderCanvasId: file.folderCanvasId, at });
+    }
+  }
+  for (const file of undated) {
+    const at = file.modifiedAt;
+    if (file.hidden !== true && at !== undefined && at >= since) {
+      out.push({ canvasId: file.canvasId, folderCanvasId: file.folderCanvasId, at });
+    }
+  }
+  return out;
+}
 
 /** IDs of files added or changed in the last two weeks. */
 export const fresh = query({
@@ -71,21 +114,35 @@ export const fresh = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
     const since = Date.now() - FRESH_WINDOW_MS;
-    const files = await ctx.db
-      .query("files")
-      .withIndex("by_user_course", (q) =>
-        q
-          .eq("userId", identity.subject)
-          .eq("courseCanvasId", args.courseCanvasId),
-      )
-      .collect();
-    return files.flatMap((file) => {
-      const at = file.updatedAt ?? file.modifiedAt;
-      if (file.hidden === true || at === undefined || at < since) return [];
-      return [
-        { canvasId: file.canvasId, folderCanvasId: file.folderCanvasId, at },
-      ];
-    });
+    return await freshFilesForCourse(ctx, identity.subject, args.courseCanvasId, since);
+  },
+});
+
+/** Batched fresh files for a set of courses — avoids N+1 subscriptions on /courses. */
+export const freshByCourses = query({
+  args: { courseCanvasIds: v.array(v.number()) },
+  returns: v.array(
+    v.object({
+      courseCanvasId: v.number(),
+      files: v.array(
+        v.object({
+          canvasId: v.number(),
+          folderCanvasId: v.optional(v.number()),
+          at: v.number(),
+        }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (identity === null || args.courseCanvasIds.length === 0) return [];
+    const since = Date.now() - FRESH_WINDOW_MS;
+    return await Promise.all(
+      args.courseCanvasIds.map(async (courseCanvasId) => ({
+        courseCanvasId,
+        files: await freshFilesForCourse(ctx, identity.subject, courseCanvasId, since),
+      })),
+    );
   },
 });
 

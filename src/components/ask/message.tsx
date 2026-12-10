@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useSmoothText, type UIMessage } from "@convex-dev/agent/react";
 import { getToolName, isTextUIPart, isToolUIPart } from "ai";
@@ -185,7 +185,7 @@ function blocksOf(parts: Part[]): Block[] {
   return blocks;
 }
 
-export function AssistantMessage({
+export const AssistantMessage = memo(function AssistantMessage({
   message,
   changes,
 }: {
@@ -193,13 +193,25 @@ export function AssistantMessage({
   changes: Map<string, Doc<"assistantChanges">> | undefined;
 }) {
   const streaming = message.status === "streaming";
-  const blocks = blocksOf(message.parts);
-  const sources = message.parts
-    .filter(isToolUIPart)
-    .map(sourceOf)
-    .filter((s): s is Source => s !== undefined)
-    .filter((s, i, all) => all.findIndex((o) => o.href === s.href) === i);
-  const lastText = blocks.map((b) => b.kind).lastIndexOf("text");
+  const blocks = useMemo(() => blocksOf(message.parts), [message.parts]);
+  const sources = useMemo(() => {
+    const out: Source[] = [];
+    const seen = new Set<string>();
+    for (const part of message.parts) {
+      if (!isToolUIPart(part)) continue;
+      const s = sourceOf(part);
+      if (s === undefined || seen.has(s.href)) continue;
+      seen.add(s.href);
+      out.push(s);
+    }
+    return out;
+  }, [message.parts]);
+  const lastText = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].kind === "text") return i;
+    }
+    return -1;
+  }, [blocks]);
 
   return (
     <div className="min-w-0">
@@ -238,4 +250,4 @@ export function AssistantMessage({
       )}
     </div>
   );
-}
+});

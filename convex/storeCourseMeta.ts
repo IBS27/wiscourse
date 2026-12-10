@@ -8,7 +8,7 @@
 
 import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
-import { pruneCourseRows, upsertByCanvasId } from "./lib/upsert";
+import { upsertByCanvasId } from "./lib/upsert";
 import { removeListSummary } from "./lib/listSummaries";
 
 const assignmentGroupUpsert = v.object({
@@ -85,16 +85,10 @@ export const upsertAssignmentGroups = internalMutation({
       ...group,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "assignmentGroups", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "assignmentGroups",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "assignmentGroups", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -112,16 +106,10 @@ export const upsertGradingPeriods = internalMutation({
       ...period,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "gradingPeriods", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "gradingPeriods",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "gradingPeriods", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -139,16 +127,10 @@ export const upsertQuizzes = internalMutation({
       ...quiz,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "quizzes", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "quizzes",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "quizzes", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -164,27 +146,35 @@ export const upsertDiscussions = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions);
     const courseCanvasId = args.pruneCourseCanvasId;
-    if (courseCanvasId === undefined) return null;
+    if (courseCanvasId === undefined) {
+      await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions);
+      return null;
+    }
 
-    const keep = new Set(
-      args.discussions
-        .filter((discussion) => !discussion.isAnnouncement)
-        .map((discussion) => discussion.canvasId),
-    );
     const existing = await ctx.db
       .query("discussions")
       .withIndex("by_user_course", (q) =>
         q.eq("userId", args.userId).eq("courseCanvasId", courseCanvasId),
       )
       .collect();
-    for (const row of existing) {
-      if (!row.isAnnouncement && !keep.has(row.canvasId)) {
-        await removeListSummary(ctx, "discussions", args.userId, row.canvasId);
-        await ctx.db.delete(row._id);
-      }
-    }
+    await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions, undefined, {
+      existingByCanvasId: new Map(existing.map((r) => [r.canvasId, r])),
+    });
+    const keep = new Set(
+      args.discussions
+        .filter((discussion) => !discussion.isAnnouncement)
+        .map((discussion) => discussion.canvasId),
+    );
+    const toDelete = existing.filter((row) => !row.isAnnouncement && !keep.has(row.canvasId));
+    await Promise.all(
+      toDelete.map(async (row) => {
+        await Promise.all([
+          removeListSummary(ctx, "discussions", args.userId, row.canvasId),
+          ctx.db.delete(row._id),
+        ]);
+      }),
+    );
     return null;
   },
 });

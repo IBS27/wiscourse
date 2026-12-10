@@ -209,41 +209,49 @@ function summarizeGroup(group: GradeGroup, whatIf: WhatIf, weighted: boolean): G
  * toward the "keep at least one" floor.
  */
 function applyDropRules(group: GradeGroup, rows: RowResult[]): void {
-  const graded = rows.filter((r) => r.graded);
+  const dropLow = group.dropLowest ?? 0;
+  const dropHigh = group.dropHighest ?? 0;
+  if (dropLow <= 0 && dropHigh <= 0) return;
+
   const protectedIds = new Set(group.neverDrop ?? []);
-  const kept = new Set(graded);
-  const candidates = () => [...kept].filter((r) => !protectedIds.has(r.row.canvasId));
-  const percentWithout = (excluded: RowResult) => {
-    let earned = 0;
-    let possible = 0;
-    for (const r of kept) {
-      if (r === excluded) continue;
-      earned += r.effectiveScore ?? 0;
-      possible += r.row.pointsPossible ?? 0;
-    }
-    return possible > 0 ? earned / possible : 0;
-  };
+  let keptCount = 0;
+  let totalEarned = 0;
+  let totalPossible = 0;
+  const pool: RowResult[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.graded) continue;
+    keptCount++;
+    totalEarned += r.effectiveScore ?? 0;
+    totalPossible += r.row.pointsPossible ?? 0;
+    if (!protectedIds.has(r.row.canvasId)) pool.push(r);
+  }
+
   const drop = (count: number, pick: "lowest" | "highest") => {
     for (let i = 0; i < count; i++) {
-      if (kept.size <= 1) return;
-      const pool = candidates();
-      if (pool.length === 0) return;
-      let best: RowResult | undefined;
+      if (keptCount <= 1 || pool.length === 0) return;
+      let bestIdx = -1;
       let bestPercent = pick === "lowest" ? -Infinity : Infinity;
-      for (const r of pool) {
-        const p = percentWithout(r);
+      for (let j = 0; j < pool.length; j++) {
+        const r = pool[j];
+        const remPossible = totalPossible - (r.row.pointsPossible ?? 0);
+        const p = remPossible > 0 ? (totalEarned - (r.effectiveScore ?? 0)) / remPossible : 0;
         if (pick === "lowest" ? p > bestPercent : p < bestPercent) {
-          best = r;
+          bestIdx = j;
           bestPercent = p;
         }
       }
-      if (best === undefined) return;
+      if (bestIdx < 0) return;
+      const best = pool[bestIdx];
       best.dropped = true;
-      kept.delete(best);
+      keptCount--;
+      totalEarned -= best.effectiveScore ?? 0;
+      totalPossible -= best.row.pointsPossible ?? 0;
+      pool.splice(bestIdx, 1);
     }
   };
-  drop(group.dropLowest ?? 0, "lowest");
-  drop(group.dropHighest ?? 0, "highest");
+  drop(dropLow, "lowest");
+  drop(dropHigh, "highest");
 }
 
 export function summarize(book: Gradebook, whatIf: WhatIf = new Map()): Summary {

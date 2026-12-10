@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
+import { compactListsEnabled } from "./lib/listSummaries";
 import schema from "./schema";
 
 const DEFAULT_ANNOUNCEMENT_LIMIT = 30;
@@ -32,44 +33,42 @@ export const announcements = query({
     if (identity === null) return [];
     const limit = args.limit ?? DEFAULT_ANNOUNCEMENT_LIMIT;
     const courseCanvasId = args.courseCanvasId;
-    const rows =
+    const compact = await compactListsEnabled(ctx);
+    const courseTable = compact ? "courseSummaries" : "courses";
+    const [rows, courses] = await Promise.all([
       courseCanvasId === undefined
-        ? await ctx.db
+        ? ctx.db
             .query("discussions")
             .withIndex("by_user_announcement_postedAt", (q) =>
               q.eq("userId", identity.subject).eq("isAnnouncement", true),
             )
             .order("desc")
             .take(limit)
-        : (
-            await ctx.db
-              .query("discussions")
-              .withIndex("by_user_course_announcement_postedAt", (q) =>
-                q
-                  .eq("userId", identity.subject)
-                  .eq("courseCanvasId", courseCanvasId)
-                  .eq("isAnnouncement", true),
-              )
-              .order("desc")
-              .take(limit)
-          );
-
-    const courses =
+        : ctx.db
+            .query("discussions")
+            .withIndex("by_user_course_announcement_postedAt", (q) =>
+              q
+                .eq("userId", identity.subject)
+                .eq("courseCanvasId", courseCanvasId)
+                .eq("isAnnouncement", true),
+            )
+            .order("desc")
+            .take(limit),
       courseCanvasId === undefined
-        ? await ctx.db
-            .query("courses")
+        ? ctx.db
+            .query(courseTable)
             .withIndex("by_user", (q) => q.eq("userId", identity.subject))
             .collect()
-        : [
-            await ctx.db
-              .query("courses")
-              .withIndex("by_user_canvasId", (q) =>
-                q
-                  .eq("userId", identity.subject)
-                  .eq("canvasId", courseCanvasId),
-              )
-              .unique(),
-          ].filter((course) => course !== null);
+        : ctx.db
+            .query(courseTable)
+            .withIndex("by_user_canvasId", (q) =>
+              q
+                .eq("userId", identity.subject)
+                .eq("canvasId", courseCanvasId),
+            )
+            .unique()
+            .then((course) => (course === null ? [] : [course])),
+    ]);
     const courseNames = new Map(courses.map((c) => [c.canvasId, c.name]));
 
     return rows.map((row) => ({
@@ -110,15 +109,18 @@ export const get = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return null;
-    const row = await ctx.db
-      .query("discussions")
-      .withIndex("by_user_canvasId", (q) =>
-        q.eq("userId", identity.subject).eq("canvasId", args.canvasId),
-      )
-      .unique();
+    const [row, compact] = await Promise.all([
+      ctx.db
+        .query("discussions")
+        .withIndex("by_user_canvasId", (q) =>
+          q.eq("userId", identity.subject).eq("canvasId", args.canvasId),
+        )
+        .unique(),
+      compactListsEnabled(ctx),
+    ]);
     if (row === null) return null;
     const course = await ctx.db
-      .query("courses")
+      .query(compact ? "courseSummaries" : "courses")
       .withIndex("by_user_canvasId", (q) =>
         q.eq("userId", identity.subject).eq("canvasId", row.courseCanvasId),
       )

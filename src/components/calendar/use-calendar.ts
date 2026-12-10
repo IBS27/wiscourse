@@ -5,7 +5,7 @@ import { useTodoList } from "@/lib/list-queries";
 // from those days so panning a week is one new subscription, not four.
 
 import { useMemo } from "react";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import { expandMeetings, type Meeting } from "../../../convex/lib/meetings";
 import { zonedToUtc } from "../../../convex/lib/zones";

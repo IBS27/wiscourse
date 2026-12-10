@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../convex/_generated/api";
 import { Link } from "@tanstack/react-router";
 import { isSyllabusTitle } from "@/lib/course-structure";
@@ -21,44 +21,48 @@ function CourseSyllabus() {
   const course = byId.get(canvasId);
   const detail = useQuery(api.courses.get, { canvasId });
   const facts = useQuery(api.courses.facts, { canvasId });
-
-  const modules = useQuery(api.modules.listByCourse, {
-    courseCanvasId: canvasId,
-  });
-  const pages = useQuery(api.pages.listByCourse, { courseCanvasId: canvasId });
-  const files = useQuery(api.files.tree, { courseCanvasId: canvasId });
-  const front = useQuery(api.pages.front, { courseCanvasId: canvasId });
-  const sources = new Map<string, string>();
-  for (const module of modules ?? []) {
-    if (isSyllabusTitle(module.name))
-      sources.set(moduleHref(courseId, module.canvasId), module.name);
-    for (const item of module.items) {
-      if (!isSyllabusTitle(item.title)) continue;
-      if (item.type === "Page" && item.pageUrl)
-        sources.set(pageHref(courseId, item.pageUrl), item.title);
-      if (item.type === "File" && item.contentCanvasId !== undefined)
-        sources.set(fileHref(courseId, item.contentCanvasId), item.title);
-    }
-  }
-  for (const page of pages ?? []) {
-    if (isSyllabusTitle(page.title))
-      sources.set(pageHref(courseId, page.url), page.title);
-  }
-  for (const file of files?.files ?? []) {
-    if (
-      isSyllabusTitle(file.displayName) &&
-      !file.lockedForUser &&
-      !file.hidden
-    )
-      sources.set(fileHref(courseId, file.canvasId), file.displayName);
-  }
-  const loading =
-    modules === undefined ||
-    pages === undefined ||
-    files === undefined ||
-    front === undefined;
   const body = detail?.syllabusBody;
   const hasBody = body !== undefined && body.trim() !== "";
+  // Only load fallback syllabus sources when the course has no inline syllabus body.
+  const needFallback = detail !== undefined && !hasBody;
+  const courseArgs = needFallback ? { courseCanvasId: canvasId } : "skip";
+
+  const modules = useQuery(api.modules.listByCourse, courseArgs);
+  const pages = useQuery(api.pages.listByCourse, courseArgs);
+  const files = useQuery(api.files.tree, courseArgs);
+  const front = useQuery(api.pages.front, courseArgs);
+  const sources = new Map<string, string>();
+  if (needFallback) {
+    for (const module of modules ?? []) {
+      if (isSyllabusTitle(module.name))
+        sources.set(moduleHref(courseId, module.canvasId), module.name);
+      for (const item of module.items) {
+        if (!isSyllabusTitle(item.title)) continue;
+        if (item.type === "Page" && item.pageUrl)
+          sources.set(pageHref(courseId, item.pageUrl), item.title);
+        if (item.type === "File" && item.contentCanvasId !== undefined)
+          sources.set(fileHref(courseId, item.contentCanvasId), item.title);
+      }
+    }
+    for (const page of pages ?? []) {
+      if (isSyllabusTitle(page.title))
+        sources.set(pageHref(courseId, page.url), page.title);
+    }
+    for (const file of files?.files ?? []) {
+      if (
+        isSyllabusTitle(file.displayName) &&
+        !file.lockedForUser &&
+        !file.hidden
+      )
+        sources.set(fileHref(courseId, file.canvasId), file.displayName);
+    }
+  }
+  const loading =
+    needFallback &&
+    (modules === undefined ||
+      pages === undefined ||
+      files === undefined ||
+      front === undefined);
 
   return (
     <div

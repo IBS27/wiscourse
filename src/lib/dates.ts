@@ -10,7 +10,10 @@ import {
   addDaysKey,
   dayKeyIn,
   daysBetween,
+  formatDayKey,
+  parseDayKey,
   weekdayOfKey,
+  zonedParts,
   zonedToUtc,
 } from "../../convex/lib/zones";
 import { displayTimeZone } from "./time-zone";
@@ -60,109 +63,125 @@ export function startOfMondayWeek(key: string): string {
 }
 
 // ── Formatters ──────────────────────────────────────────────────────────────
-// Built per zone and cached; the zone rarely changes.
+// Direct lookup tables + cached zonedParts avoid Intl.DateTimeFormat overhead
+// while matching en-US output identically across every display time zone.
 
-type Fmt =
-  | "weekday"
-  | "weekdayLong"
-  | "monthDay"
-  | "monthDayLong"
-  | "monthDayYear"
-  | "dayNum"
-  | "time"
-  | "monthYear";
+const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const WEEKDAYS_LONG = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+const MONTHS_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+const MONTHS_LONG = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
 
-const OPTIONS: Record<Fmt, Intl.DateTimeFormatOptions> = {
-  weekday: { weekday: "short" },
-  weekdayLong: { weekday: "long" },
-  monthDay: { month: "short", day: "numeric" },
-  monthDayLong: { month: "long", day: "numeric" },
-  monthDayYear: { month: "short", day: "numeric", year: "numeric" },
-  dayNum: { day: "numeric" },
-  time: { hour: "numeric", minute: "2-digit" },
-  monthYear: { month: "long", year: "numeric" },
-};
-
-const cache = new Map<string, Intl.DateTimeFormat>();
-
-function fmt(kind: Fmt): Intl.DateTimeFormat {
-  const zone = displayTimeZone();
-  const key = `${zone}|${kind}`;
-  let f = cache.get(key);
-  if (f === undefined) {
-    f = new Intl.DateTimeFormat("en-US", { ...OPTIONS[kind], timeZone: zone });
-    cache.set(key, f);
-  }
-  return f;
-}
-
-/** Noon on the day, so a day-key formats as itself in every zone. */
-function noon(key: string): Date {
-  return new Date(atMinute(key, 12 * 60));
+function formatClockParts(hour: number, minute: number): string {
+  const h12 = hour % 12 || 12;
+  const mm = minute < 10 ? `0${minute}` : `${minute}`;
+  return `${h12}:${mm} ${hour < 12 ? "AM" : "PM"}`;
 }
 
 /** "Fri, Aug 21" */
 export function formatDay(key: string): string {
-  const d = noon(key);
-  return `${fmt("weekday").format(d)}, ${fmt("monthDay").format(d)}`;
+  const { year, month, day } = parseDayKey(key);
+  const wd = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${WEEKDAYS_SHORT[wd]}, ${MONTHS_SHORT[month - 1]} ${day}`;
 }
 
 /** "Friday, August 21" */
 export function formatDayLong(key: string): string {
-  const d = noon(key);
-  return `${fmt("weekdayLong").format(d)}, ${fmt("monthDayLong").format(d)}`;
+  const { year, month, day } = parseDayKey(key);
+  const wd = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${WEEKDAYS_LONG[wd]}, ${MONTHS_LONG[month - 1]} ${day}`;
 }
 
 /** "Friday, Aug 21" */
 export function formatDayMedium(key: string): string {
-  const d = noon(key);
-  return `${fmt("weekdayLong").format(d)}, ${fmt("monthDay").format(d)}`;
+  const { year, month, day } = parseDayKey(key);
+  const wd = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${WEEKDAYS_LONG[wd]}, ${MONTHS_SHORT[month - 1]} ${day}`;
 }
 
 /** "Sun", "Mon", ... */
 export function formatWeekday(key: string): string {
-  return fmt("weekday").format(noon(key));
+  return WEEKDAYS_SHORT[weekdayOfKey(key)];
 }
 
 /** "September 2026" for the month containing `key`. */
 export function formatMonthYear(key: string): string {
-  return fmt("monthYear").format(noon(key));
+  const { year, month } = parseDayKey(key);
+  return `${MONTHS_LONG[month - 1]} ${year}`;
 }
 
 /** "Aug 21" — an instant, not a day key; the one month-day label. */
 export function formatMonthDay(ms: number): string {
-  return fmt("monthDay").format(new Date(ms));
+  const p = zonedParts(ms, displayTimeZone());
+  return `${MONTHS_SHORT[p.month - 1]} ${p.day}`;
 }
 
 /** "Aug 21", carrying the year once the date is from another one. */
 export function formatMonthDayYear(ms: number, now: number = Date.now()): string {
-  const year = (t: number) => dayKeyOf(t).slice(0, 4);
-  return year(ms) === year(now)
-    ? fmt("monthDay").format(new Date(ms))
-    : fmt("monthDayYear").format(new Date(ms));
+  const zone = displayTimeZone();
+  const p = zonedParts(ms, zone);
+  const nowP = zonedParts(now, zone);
+  return p.year === nowP.year
+    ? `${MONTHS_SHORT[p.month - 1]} ${p.day}`
+    : `${MONTHS_SHORT[p.month - 1]} ${p.day}, ${p.year}`;
 }
 
 /** "Aug 10 – 14", or "Aug 31 – Sep 4" across a month boundary. */
 export function formatWeekRange(mondayKey: string, length = 5): string {
-  const start = noon(mondayKey);
+  const start = parseDayKey(mondayKey);
   const endKey = addDays(mondayKey, length - 1);
-  const end = noon(endKey);
+  const end = parseDayKey(endKey);
   const tail =
-    mondayKey.slice(0, 7) === endKey.slice(0, 7)
-      ? fmt("dayNum").format(end)
-      : fmt("monthDay").format(end);
-  return `${fmt("monthDay").format(start)} – ${tail}`;
+    start.year === end.year && start.month === end.month
+      ? `${end.day}`
+      : `${MONTHS_SHORT[end.month - 1]} ${end.day}`;
+  return `${MONTHS_SHORT[start.month - 1]} ${start.day} – ${tail}`;
 }
 
 /** "Fri Aug 21" */
 export function formatDayShort(key: string): string {
-  const d = noon(key);
-  return `${fmt("weekday").format(d)} ${fmt("monthDay").format(d)}`;
+  const { year, month, day } = parseDayKey(key);
+  const wd = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${WEEKDAYS_SHORT[wd]} ${MONTHS_SHORT[month - 1]} ${day}`;
 }
 
 /** "11:59 PM" */
 export function formatTime(ms: number): string {
-  return fmt("time").format(new Date(ms));
+  const p = zonedParts(ms, displayTimeZone());
+  return formatClockParts(p.hour, p.minute);
 }
 
 /**
@@ -170,27 +189,31 @@ export function formatTime(ms: number): string {
  * day, "Wed, 11:59 PM" within the week, "Mon Aug 24, 11:59 PM" beyond.
  */
 export function formatDueRelative(ms: number, todayKey: string): string {
-  const key = dayKeyOf(ms);
-  if (key === todayKey) return formatTime(ms);
+  const p = zonedParts(ms, displayTimeZone());
+  const time = formatClockParts(p.hour, p.minute);
+  const key = formatDayKey(p.year, p.month, p.day);
+  if (key === todayKey) return time;
   const diff = dayDiff(todayKey, key);
-  if (diff > 0 && diff < 7) return `${formatWeekday(key)}, ${formatTime(ms)}`;
-  return `${formatDayShort(key)}, ${formatTime(ms)}`;
+  if (diff > 0 && diff < 7) return `${WEEKDAYS_SHORT[p.weekday]}, ${time}`;
+  return `${WEEKDAYS_SHORT[p.weekday]} ${MONTHS_SHORT[p.month - 1]} ${p.day}, ${time}`;
 }
 
 /** Compact `formatDueRelative` for phones: "9:00 PM", "Wed 9:00 PM", "Oct 21, 9:00 PM". */
 export function formatDueCompact(ms: number, todayKey: string): string {
-  const key = dayKeyOf(ms);
-  if (key === todayKey) return formatTime(ms);
+  const p = zonedParts(ms, displayTimeZone());
+  const time = formatClockParts(p.hour, p.minute);
+  const key = formatDayKey(p.year, p.month, p.day);
+  if (key === todayKey) return time;
   const diff = dayDiff(todayKey, key);
-  if (diff > 0 && diff < 7) return `${formatWeekday(key)} ${formatTime(ms)}`;
-  return `${formatDayShort(key).replace(/^\S+ /, "")}, ${formatTime(ms)}`;
+  if (diff > 0 && diff < 7) return `${WEEKDAYS_SHORT[p.weekday]} ${time}`;
+  return `${MONTHS_SHORT[p.month - 1]} ${p.day}, ${time}`;
 }
 
 /** Planned-day label: "today", "tomorrow", "Sun", "Sun Aug 23". */
 export function formatPlannedRelative(key: string, todayKey: string): string {
   if (key === todayKey) return "today";
-  if (key === addDays(todayKey, 1)) return "tomorrow";
   const diff = dayDiff(todayKey, key);
+  if (diff === 1) return "tomorrow";
   if (diff > 0 && diff < 7) return formatWeekday(key);
   return formatDayShort(key);
 }
@@ -201,8 +224,9 @@ export function formatAgo(ms: number, now: number = Date.now()): string {
   if (diff < 60_000) return "now";
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
   if (diff < DAY_MS) return `${Math.floor(diff / 3_600_000)}h`;
-  if (diff < 7 * DAY_MS) return fmt("weekday").format(new Date(ms));
-  return fmt("monthDay").format(new Date(ms));
+  const p = zonedParts(ms, displayTimeZone());
+  if (diff < 7 * DAY_MS) return WEEKDAYS_SHORT[p.weekday];
+  return `${MONTHS_SHORT[p.month - 1]} ${p.day}`;
 }
 
 /** "2 days late" / "1 day late" / "3 hours late". */

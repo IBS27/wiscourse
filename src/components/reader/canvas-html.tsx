@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify";
-import { useCallback, useEffect, useMemo, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, type MouseEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { canvasUrl, fileHref, rewriteCanvasHref } from "@/lib/course-routes";
 import { cn } from "@/lib/utils";
@@ -11,7 +11,7 @@ export interface Heading {
   text: string;
 }
 
-export function CanvasHtml({
+export const CanvasHtml = memo(function CanvasHtml({
   html,
   courseId,
   onOutline,
@@ -54,7 +54,7 @@ export function CanvasHtml({
       dangerouslySetInnerHTML={{ __html: markup }}
     />
   );
-}
+});
 
 // ── typography ──────────────────────────────────────────────────────────────
 
@@ -83,14 +83,17 @@ function transform(html: string, courseId: number): { markup: string; headings: 
   const headings: Heading[] = [];
   if (html.trim() === "") return { markup: "", headings };
 
-  // Parsed into an inert document first so an embed's `src` survives long
-  // enough to become a link; `DOMParser` never runs scripts or loads it.
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  for (const frame of Array.from(parsed.querySelectorAll("iframe"))) {
-    frame.replaceWith(embedLink(parsed, frame));
+  // Only run the pre-DOMPurify DOMParser pass when an iframe is actually present.
+  let sourceHtml = html;
+  if (/<iframe\b/i.test(html)) {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    for (const frame of Array.from(parsed.querySelectorAll("iframe"))) {
+      frame.replaceWith(embedLink(parsed, frame));
+    }
+    sourceHtml = parsed.body.innerHTML;
   }
 
-  const fragment = DOMPurify.sanitize(parsed.body.innerHTML, {
+  const fragment = DOMPurify.sanitize(sourceHtml, {
     ...SANITIZE,
     RETURN_DOM_FRAGMENT: true,
   });

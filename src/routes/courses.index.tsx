@@ -1,7 +1,10 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { BookOpen } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import { useQuery } from "@/lib/convex-query";
+import { useSeen } from "@/lib/seen";
 import { PageHeader } from "@/components/app/page-header";
 import { LEDGER_COLS, LedgerRow, NewCountsHead } from "@/components/course/ledger-row";
 import { LedgerPastTerms } from "@/components/course/ledger-past";
@@ -21,6 +24,20 @@ function CoursesIndex() {
   const feed = useInboxFeed();
   const info = useSyncInfo();
   const now = useNow();
+  const seenFiles = useSeen("file");
+
+  const activeCourseIds = useMemo(
+    () => [...visible, ...other].map((c) => c.canvasId),
+    [visible, other],
+  );
+  const freshBatched = useQuery(
+    api.files.freshByCourses,
+    activeCourseIds.length > 0 ? { courseCanvasIds: activeCourseIds } : "skip",
+  );
+  const freshByCourse = useMemo(
+    () => new Map((freshBatched ?? []).map((entry) => [entry.courseCanvasId, entry.files])),
+    [freshBatched],
+  );
 
   const rows = (list: Course[]) =>
     list.map((course) => (
@@ -30,6 +47,8 @@ function CoursesIndex() {
         color={color(course.canvasId)}
         todos={todos}
         feed={feed}
+        fresh={freshByCourse.get(course.canvasId)}
+        seenFiles={seenFiles}
         now={now}
       />
     ));

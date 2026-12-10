@@ -253,16 +253,30 @@ export async function buildList(
   ctx: QueryCtx,
   userId: string,
   args: { from?: number; to?: number; now?: number },
+  preloaded?: { compact?: boolean; activeIds?: Set<number> },
 ): Promise<TodoItem[]> {
   const now = args.now ?? Date.now();
   const from = args.from ?? now - DEFAULT_PAST_MS;
   const to = args.to ?? now + DEFAULT_FUTURE_MS;
-  const todos = await todoMap(ctx, userId);
+  const compact = preloaded?.compact ?? (await compactListsEnabled(ctx));
+
+  // The date range excludes historical work. Querying it once avoids one
+  // index seek per active course; course visibility is applied by push().
+  const dueWindow = (q: { eq(f: "userId", v: string): { gte(f: "dueAt", v: number): { lte(f: "dueAt", v: number): IndexRange } } }) =>
+    q.eq("userId", userId).gte("dueAt", from).lte("dueAt", to);
+
+  const [todos, activeIds, assignments, quizzes, discussions] = await Promise.all([
+    todoMap(ctx, userId),
+    preloaded?.activeIds
+      ? Promise.resolve(preloaded.activeIds)
+      : activeCourseIds(ctx, userId, compact),
+    ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_dueAt", dueWindow).collect(),
+    ctx.db.query(compact ? "quizSummaries" : "quizzes").withIndex("by_user_dueAt", dueWindow).collect(),
+    ctx.db.query(compact ? "discussionSummaries" : "discussions").withIndex("by_user_dueAt", dueWindow).collect(),
+  ]);
+
   const items: TodoItem[] = [];
   const seen = new Set<string>();
-
-  const compact = await compactListsEnabled(ctx);
-  const activeIds = await activeCourseIds(ctx, userId, compact);
 
   const push = (r: CanvasRow) => {
     const key = `${r.kind}:${r.row.canvasId}`;
@@ -272,29 +286,27 @@ export async function buildList(
     items.push(toCanvasItem(r, todos.canvas.get(key)));
   };
 
-  // The date range excludes historical work. Querying it once avoids one
-  // index seek per active course; course visibility is applied by push().
-  const dueWindow = (q: { eq(f: "userId", v: string): { gte(f: "dueAt", v: number): { lte(f: "dueAt", v: number): IndexRange } } }) =>
-    q.eq("userId", userId).gte("dueAt", from).lte("dueAt", to);
-  for (const row of await ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_dueAt", dueWindow).collect()) {
-    push({ kind: "assignment", row });
-  }
-  for (const row of await ctx.db.query(compact ? "quizSummaries" : "quizzes").withIndex("by_user_dueAt", dueWindow).collect()) {
-    push({ kind: "quiz", row });
-  }
-  for (const row of await ctx.db.query(compact ? "discussionSummaries" : "discussions").withIndex("by_user_dueAt", dueWindow).collect()) {
-    push({ kind: "discussion", row });
-  }
+  for (const row of assignments) push({ kind: "assignment", row });
+  for (const row of quizzes) push({ kind: "quiz", row });
+  for (const row of discussions) push({ kind: "discussion", row });
 
   // Planned / annotated Canvas items outside the due window still belong
   // on the list (a plan for something due months out, or with no due date).
   // Items done before the window are dropped by the client anyway.
+  const extraTodos: Array<{ kind: TodoCanvasKind; canvasId: number }> = [];
   for (const [key, todo] of todos.canvas) {
     if (seen.has(key) || todo.canvasKind === undefined || todo.canvasId === undefined) continue;
     if (todo.doneAt !== undefined && todo.doneAt < from) continue;
     if (todo.courseCanvasId !== undefined && !activeIds.has(todo.courseCanvasId)) continue;
-    const r = await findCanvasRow(ctx, userId, todo.canvasKind, todo.canvasId, compact);
-    if (r) push(r);
+    extraTodos.push({ kind: todo.canvasKind, canvasId: todo.canvasId });
+  }
+  if (extraTodos.length > 0) {
+    const extraRows = await Promise.all(
+      extraTodos.map((t) => findCanvasRow(ctx, userId, t.kind, t.canvasId, compact)),
+    );
+    for (const r of extraRows) {
+      if (r) push(r);
+    }
   }
 
   for (const t of todos.local) items.push(toLocalItem(t));
@@ -332,9 +344,10 @@ export const get = query({
       if (!t || t.userId !== userId || t.source !== "local") return null;
       return toLocalItem(t);
     }
-    let r = await findCanvasRow(ctx, userId, ref.kind, ref.canvasId);
+    const compact = await compactListsEnabled(ctx);
+    let r = await findCanvasRow(ctx, userId, ref.kind, ref.canvasId, compact);
     if (r !== null && r.kind !== "assignment" && r.row.assignmentCanvasId !== undefined) {
-      r = await findCanvasRow(ctx, userId, "assignment", r.row.assignmentCanvasId);
+      r = await findCanvasRow(ctx, userId, "assignment", r.row.assignmentCanvasId, compact);
     }
     if (r === null || !isTodo(r)) return null;
     const todo = (await findCanvasTodo(ctx, userId, r.kind, r.row.canvasId)) ?? undefined;
@@ -392,7 +405,8 @@ async function canvasCourseOf(
   kind: TodoCanvasKind,
   canvasId: number,
 ): Promise<number> {
-  const r = await findCanvasRow(ctx, userId, kind, canvasId);
+  const compact = await compactListsEnabled(ctx);
+  const r = await findCanvasRow(ctx, userId, kind, canvasId, compact);
   if (r === null) throw new Error("Canvas item not found");
   return r.row.courseCanvasId;
 }
@@ -534,10 +548,13 @@ export async function todoItemOf(
     if (!t || t.userId !== userId || t.source !== "local") return null;
     return toLocalItem(t);
   }
-  const r = await findCanvasRow(ctx, userId, ref.kind, ref.canvasId);
+  const compact = await compactListsEnabled(ctx);
+  const [r, directTodo] = await Promise.all([
+    findCanvasRow(ctx, userId, ref.kind, ref.canvasId, compact),
+    findCanvasTodo(ctx, userId, ref.kind, ref.canvasId),
+  ]);
   if (r === null || !isTodo(r)) return null;
-  const todo = (await findCanvasTodo(ctx, userId, r.kind, r.row.canvasId)) ?? undefined;
-  return toCanvasItem(r, todo);
+  return toCanvasItem(r, directTodo ?? undefined);
 }
 
 export const createLocal = mutation({

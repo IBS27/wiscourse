@@ -295,6 +295,8 @@ async function syncPages(
   return files;
 }
 
+const LINK_ATTR_RE = /(?:href|src|data-api-endpoint)\s*=\s*["']([^"']+)["']/gi;
+
 /** Extract only Canvas links in the current course, never external URLs. */
 export function courseContentLinks(
   html: string,
@@ -304,20 +306,19 @@ export function courseContentLinks(
   const pages = new Set<string>();
   const files = new Set<number>();
   const origin = new URL(base).origin;
-  for (const match of html.matchAll(
-    /(?:href|src|data-api-endpoint)\s*=\s*["']([^"']+)["']/gi,
-  )) {
+  const pageRe = new RegExp(`^/courses/${courseId}/pages/([^/]+)$`);
+  const fileRe = new RegExp(
+    `^(?:/courses/${courseId})?/files/(\\d+)(?:/(?:download|preview))?$`,
+  );
+  for (const match of html.matchAll(LINK_ATTR_RE)) {
     try {
-      const url = new URL(match[1].replace(/&amp;/g, "&"), base);
+      const raw = match[1];
+      const url = new URL(raw.includes("&amp;") ? raw.replace(/&amp;/g, "&") : raw, base);
       if (url.origin !== origin) continue;
-      const path = url.pathname.replace(/^\/api\/v1/, "");
-      const page = new RegExp(`^/courses/${courseId}/pages/([^/]+)$`).exec(
-        path,
-      );
+      const path = url.pathname.startsWith("/api/v1") ? url.pathname.slice(7) : url.pathname;
+      const page = pageRe.exec(path);
       if (page) pages.add(decodeURIComponent(page[1]));
-      const file = new RegExp(
-        `^(?:/courses/${courseId})?/files/(\\d+)(?:/(?:download|preview))?$`,
-      ).exec(path);
+      const file = fileRe.exec(path);
       if (file) files.add(Number(file[1]));
     } catch {
       /* Malformed instructor links are not fetch targets. */

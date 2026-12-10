@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { ChevronRight, Search } from "lucide-react";
+import { api } from "../../../convex/_generated/api";
 import { Logo } from "@/components/logo";
 import { CountBadge, Dot, Kbd } from "./bits";
 import { NAV, useNavCounts } from "./nav";
 import { ProfileMenu } from "./profile-menu";
+import { useWarmQuery } from "@/lib/convex-query";
 import { courseColorVar, courseLabel, courseStyle, courseTitle, useCourses } from "@/lib/hooks";
 import { openSearch } from "@/lib/search-context";
 import { cn } from "@/lib/utils";
@@ -20,6 +22,17 @@ export function Sidebar() {
   const underHome = useRouterState({ select: (st) => st.location.pathname.startsWith("/todo") });
   const { visible, other, termName } = useCourses();
   const counts = useNavCounts();
+  const warm = useWarmQuery();
+
+  const warmRoute = (to: string) => {
+    if (to === "/grades") warm(api.grades.index, {});
+    else if (to === "/calendar") warm(api.meetings.list, {});
+    else if (to === "/ask") warm(api.assistant.threads, {});
+    else if (to === "/courses") {
+      const ids = [...visible, ...other].map((c) => c.canvasId);
+      if (ids.length > 0) warm(api.files.freshByCourses, { courseCanvasIds: ids });
+    }
+  };
 
   return (
     <aside className="hidden h-dvh w-[238px] shrink-0 flex-col border-r border-line bg-sidebar px-[10px] pt-[14px] pb-3 md:flex">
@@ -30,6 +43,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => openSearch()}
+          onMouseEnter={() => void import("@/components/search/command-palette-dialog")}
           aria-label="Search"
           className="group flex items-center gap-[6px] text-ink-3 hover:text-ink-2"
         >
@@ -46,6 +60,8 @@ export function Sidebar() {
               key={to}
               to={to}
               activeOptions={{ exact: "exact" in rest && rest.exact }}
+              onMouseEnter={() => warmRoute(to)}
+              onFocus={() => warmRoute(to)}
               className={cn(
                 "flex h-8 items-center gap-[10px] rounded-lg px-2 text-[13.5px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink",
                 NAV_ACTIVE_DATA,
@@ -86,11 +102,20 @@ export function Sidebar() {
 
 function CourseLink({ course: c }: { course: Course }) {
   const label = courseLabel(c);
+  const warm = useWarmQuery();
+  const warmCourse = () => {
+    warm(api.courses.hub, { canvasId: c.canvasId });
+    warm(api.courses.facts, { canvasId: c.canvasId });
+    warm(api.modules.listByCourse, { courseCanvasId: c.canvasId });
+    warm(api.pages.front, { courseCanvasId: c.canvasId });
+  };
   return (
     <Link
       to="/courses/$courseId"
       params={{ courseId: String(c.canvasId) }}
       title={courseTitle(c)}
+      onMouseEnter={warmCourse}
+      onFocus={warmCourse}
       className="flex h-[30px] items-center gap-[9px] rounded-lg px-2 text-[13px] text-ink-2 transition-colors hover:bg-hover"
       activeProps={{
         className: "bg-[color-mix(in_oklab,var(--ink)_7%,var(--sidebar))] font-semibold text-ink! hover:bg-[color-mix(in_oklab,var(--ink)_7%,var(--sidebar))] dark:bg-hover dark:hover:bg-hover",

@@ -79,3 +79,11 @@ export function useMutation<Mutation extends FunctionReference<"mutation">>(muta
 export function useAction<Action extends FunctionReference<"action">>(action: Action) {
   return useCall("action", action);
 }
+
+export function useConvex(): never {
+  throw new Error("useConvex is not implemented in submission-preview mock");
+}
+
+export function usePaginatedQuery() {
+  return { results: [], status: "Exhausted" as const, isLoading: false, loadMore: () => {} };
+}

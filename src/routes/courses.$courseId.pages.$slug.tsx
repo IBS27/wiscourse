@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { Lock } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { CanvasHtml, type Heading } from "@/components/reader/canvas-html";

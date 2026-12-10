@@ -35,6 +35,13 @@ export const submissionFields = v.object({
   ),
 });
 
+export const syllabusFactsFields = v.object({
+  meets: v.optional(v.string()),
+  location: v.optional(v.string()),
+  officeHours: v.optional(v.string()),
+  textbook: v.optional(v.string()),
+});
+
 export const instructorFields = v.object({
   name: v.string(),
   email: v.optional(v.string()),
@@ -334,6 +341,7 @@ const coursesTable = defineTable({
     defaultView: v.optional(courseDefaultView),
     tabs: v.optional(v.array(v.string())),
     syllabusBody: v.optional(v.string()),
+    syllabusFacts: v.optional(syllabusFactsFields),
     imageUrl: v.optional(v.string()),
     enrollmentState: v.optional(
       v.union(v.literal("active"), v.literal("completed")),
@@ -456,6 +464,7 @@ export default defineSchema({
     submission: v.optional(v.object(omit(submissionFields.fields, ["comments"]))),
     sourceId: v.id("assignments"), sourceCreatedAt: v.number(),
   }).index("by_user_canvasId", ["userId", "canvasId"])
+    .index("by_user_course", ["userId", "courseCanvasId"])
     .index("by_user_dueAt", ["userId", "dueAt"])
     .index("by_user_createdAt", ["userId", "canvasCreatedAt"])
     .index("by_user_postedAt", ["userId", "submission.postedAt"]),
@@ -463,12 +472,15 @@ export default defineSchema({
     ...omit(quizzesTable.validator.fields, ["description", "syncedAt"]),
     sourceId: v.id("quizzes"), sourceCreatedAt: v.number(),
   }).index("by_user_canvasId", ["userId", "canvasId"])
+    .index("by_user_course", ["userId", "courseCanvasId"])
     .index("by_user_dueAt", ["userId", "dueAt"]),
   discussionSummaries: defineTable({
     ...omit(discussionsTable.validator.fields, ["message", "syncedAt"]),
     excerpt: v.optional(v.string()), sourceId: v.id("discussions"), sourceCreatedAt: v.number(),
   }).index("by_user_canvasId", ["userId", "canvasId"])
+    .index("by_user_course", ["userId", "courseCanvasId"])
     .index("by_user_dueAt", ["userId", "dueAt"])
+    .index("by_user_course_announcement_postedAt", ["userId", "courseCanvasId", "isAnnouncement", "postedAt"])
     .index("by_user_announcement_postedAt", ["userId", "isAnnouncement", "postedAt"]),
   listMigrations: defineTable({
     table: v.union(v.literal("courses"), v.literal("assignments"), v.literal("quizzes"), v.literal("discussions")),
@@ -513,7 +525,9 @@ export default defineSchema({
     // Bumped on every save, so a request made with an older token cannot
     // invalidate the one that replaced it. Unset reads as 0.
     revision: v.optional(v.number()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_status", ["status"]),
 
   syncState: defineTable({
     userId: v.string(),
@@ -679,6 +693,7 @@ export default defineSchema({
   })
     .index("by_user_canvasId", ["userId", "canvasId"])
     .index("by_user_course", ["userId", "courseCanvasId"])
+    .index("by_user_course_updatedAt", ["userId", "courseCanvasId", "updatedAt"])
     .index("by_user_folder", ["userId", "folderCanvasId"]),
 
   // Cached PDF previews in Convex storage (see convex/pdfCache.ts). Shared

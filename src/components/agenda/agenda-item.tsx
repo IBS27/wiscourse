@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation } from "convex/react";
 import { Check, Clock, ListTree, StickyNote, Undo2 } from "lucide-react";
@@ -18,7 +18,7 @@ import { isOverdue } from "@/lib/agenda";
 import { courseStyle, useCourses } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-export function AgendaItem({
+export const AgendaItem = memo(function AgendaItem({
   item,
   first,
   todayKey,
@@ -140,7 +140,7 @@ export function AgendaItem({
       )}
     </div>
   );
-}
+});
 
 function StatusPill({ item, done, overdue }: { item: TodoItem; done: boolean; overdue: boolean }) {
   if (done) {

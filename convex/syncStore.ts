@@ -21,12 +21,12 @@ import {
   scoreStatisticsFields,
   gradingSchemeEntry,
 } from "./schema";
-import { pruneCourseRows, upsertByCanvasId } from "./lib/upsert";
+import { upsertByCanvasId } from "./lib/upsert";
 import { findCanvasTodo } from "./todos";
 import { DAY_MS } from "./lib/time";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { sameValue } from "./lib/equality";
-import { syncListSummary, removeListSummary } from "./lib/listSummaries";
+import { compactListsEnabled, syncListSummary, removeListSummary } from "./lib/listSummaries";
 
 const courseUpsert = v.object({
   canvasId: v.number(),
@@ -111,8 +111,9 @@ export const getCourseCanvasIds = internalQuery({
   args: { userId: v.string() },
   returns: v.array(v.number()),
   handler: async (ctx, args) => {
+    const compact = await compactListsEnabled(ctx);
     const courses = await ctx.db
-      .query("courses")
+      .query(compact ? "courseSummaries" : "courses")
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .collect();
     return courses
@@ -125,10 +126,11 @@ export const listActiveUserIds = internalQuery({
   args: {},
   returns: v.array(v.string()),
   handler: async (ctx) => {
-    const credentials = await ctx.db.query("canvasCredentials").collect();
-    return credentials
-      .filter((credential) => credential.status === "active")
-      .map((credential) => credential.userId);
+    const credentials = await ctx.db
+      .query("canvasCredentials")
+      .withIndex("by_status", (q) => q.eq("status", "active"))
+      .collect();
+    return credentials.map((credential) => credential.userId);
   },
 });
 
@@ -213,32 +215,42 @@ export const upsertCourses = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await upsertByCanvasId(ctx, "courses", args.userId, args.courses);
-    if (args.prune) {
-      const expiredChanges = await ctx.db
+    if (!args.prune) {
+      await upsertByCanvasId(ctx, "courses", args.userId, args.courses);
+      return null;
+    }
+    const [existing, expiredChanges] = await Promise.all([
+      ctx.db
+        .query("courses")
+        .withIndex("by_user", (q) => q.eq("userId", args.userId))
+        .collect(),
+      ctx.db
         .query("assignmentChanges")
         .withIndex("by_user_changedAt", (q) =>
           q.eq("userId", args.userId).lt("changedAt", Date.now() - 30 * DAY_MS),
         )
-        .collect();
-      for (const change of expiredChanges) await ctx.db.delete(change._id);
-
-      const keep = new Set(args.courses.map((course) => course.canvasId));
-      const existing = await ctx.db
-        .query("courses")
-        .withIndex("by_user", (q) => q.eq("userId", args.userId))
-        .collect();
-      for (const course of existing) {
-        if (keep.has(course.canvasId)) continue;
-        await removeListSummary(ctx, "courses", args.userId, course.canvasId);
-        await ctx.db.delete(course._id);
-        await removeSearchEntry(ctx, "courses", args.userId, course.canvasId);
-        await ctx.scheduler.runAfter(0, internal.search.pruneCourse, {
-          userId: args.userId,
-          courseCanvasId: course.canvasId,
-        });
-      }
-    }
+        .collect(),
+    ]);
+    const existingByCanvasId = new Map(existing.map((c) => [c.canvasId, c]));
+    await upsertByCanvasId(ctx, "courses", args.userId, args.courses, undefined, {
+      existingByCanvasId,
+    });
+    const keep = new Set(args.courses.map((course) => course.canvasId));
+    const removed = existing.filter((course) => !keep.has(course.canvasId));
+    await Promise.all([
+      ...expiredChanges.map((change) => ctx.db.delete(change._id)),
+      ...removed.map(async (course) => {
+        await Promise.all([
+          removeListSummary(ctx, "courses", args.userId, course.canvasId),
+          ctx.db.delete(course._id),
+          removeSearchEntry(ctx, "courses", args.userId, course.canvasId),
+          ctx.scheduler.runAfter(0, internal.search.pruneCourse, {
+            userId: args.userId,
+            courseCanvasId: course.canvasId,
+          }),
+        ]);
+      }),
+    ]);
     return null;
   },
 });
@@ -302,46 +314,48 @@ export const upsertAssignments = internalMutation({
       courseCanvasId: args.courseCanvasId,
     }));
     let changedAt = Date.now();
-    await upsertByCanvasId(ctx, "assignments", args.userId, rows, async (existing, row) => {
-      await markDoneIfNewlySubmitted(
-        ctx,
-        args.userId,
-        existing,
-        row.submission,
-      );
-      if (args.logChanges && existing !== null) {
-        for (const field of ["dueAt", "pointsPossible"] as const) {
-          if (existing[field] === row[field]) continue;
-          await ctx.db.insert("assignmentChanges", {
-            userId: args.userId,
-            courseCanvasId: args.courseCanvasId,
-            assignmentCanvasId: row.canvasId,
-            field,
-            before: existing[field],
-            after: row[field],
-            changedAt,
-          });
-          changedAt += 1;
+    const deleted = await upsertByCanvasId(
+      ctx,
+      "assignments",
+      args.userId,
+      rows,
+      async (existing, row) => {
+        await markDoneIfNewlySubmitted(
+          ctx,
+          args.userId,
+          existing,
+          row.submission,
+        );
+        if (args.logChanges && existing !== null) {
+          for (const field of ["dueAt", "pointsPossible"] as const) {
+            if (existing[field] === row[field]) continue;
+            await ctx.db.insert("assignmentChanges", {
+              userId: args.userId,
+              courseCanvasId: args.courseCanvasId,
+              assignmentCanvasId: row.canvasId,
+              field,
+              before: existing[field],
+              after: row[field],
+              changedAt,
+            });
+            changedAt += 1;
+          }
         }
-      }
-    });
-    if (args.prune) {
-      const deleted = await pruneCourseRows(
-        ctx,
-        "assignments",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
+      },
+      { courseCanvasId: args.courseCanvasId, prune: args.prune },
+    );
+    if (deleted.length > 0) {
+      await Promise.all(
+        deleted.map(async (canvasId) => {
+          const changes = await ctx.db
+            .query("assignmentChanges")
+            .withIndex("by_user_assignment", (q) =>
+              q.eq("userId", args.userId).eq("assignmentCanvasId", canvasId),
+            )
+            .collect();
+          await Promise.all(changes.map((change) => ctx.db.delete(change._id)));
+        }),
       );
-      for (const canvasId of deleted) {
-        const changes = await ctx.db
-          .query("assignmentChanges")
-          .withIndex("by_user_assignment", (q) =>
-            q.eq("userId", args.userId).eq("assignmentCanvasId", canvasId),
-          )
-          .collect();
-        for (const change of changes) await ctx.db.delete(change._id);
-      }
     }
     return null;
   },
@@ -389,9 +403,11 @@ export async function applySubmissionUpdate(
   };
   if (!sameValue(existing.submission, submission)) {
     await ctx.db.patch(existing._id, { submission, syncedAt: Date.now() });
+    await Promise.all([
+      syncListSummary(ctx, "assignments", { ...existing, submission }),
+      updateSearchEntry(ctx, "assignments", { ...existing, submission }),
+    ]);
   }
-  await syncListSummary(ctx, "assignments", { ...existing, submission });
-  await updateSearchEntry(ctx, "assignments", { ...existing, submission });
 }
 
 export const upsertCalendarEvents = internalMutation({

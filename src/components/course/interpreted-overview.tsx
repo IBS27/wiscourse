@@ -1,12 +1,13 @@
-import { createElement, useState } from "react";
+import { createElement, useMemo, useState } from "react";
 import { ArrowUpRight, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { iconsDiffer, ROW_ICON, SECTION_COUNT, SECTION_TITLE, type RowIcon } from "./overview-icons";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import type { CourseMap } from "../../../convex/lib/courseMap";
 import { CanvasHtml } from "@/components/reader/canvas-html";
 import {
+  buildResourceIndex,
   defaultSection,
   formatDay,
   instructorSection,
@@ -34,6 +35,10 @@ function PageReader({
   explicit: boolean;
 }) {
   const page = useQuery(api.pages.get, { courseCanvasId: courseId, url: slug });
+  const html = useMemo(() => {
+    if (!page || page.contentUnavailable || page.lockedForUser || !page.published) return null;
+    return explicit ? (page.body ?? null) : instructorSection(page.body ?? "", section);
+  }, [page, explicit, section]);
   if (page === undefined)
     return (
       <p className="p-4 text-sm text-ink-3" role="status">
@@ -47,9 +52,6 @@ function PageReader({
         from the navigation above.
       </p>
     );
-  const html = explicit
-    ? page.body
-    : instructorSection(page.body ?? "", section);
   if (!html) return null;
   return (
     <div className="mt-4 min-w-0 overflow-x-auto border-t border-line pt-4">
@@ -246,16 +248,20 @@ export function InterpretedOverview({
   const active =
     map.sections.find((s) => s.id === selection) ??
     map.sections.find((s) => s.id === currentSection(map, today))!;
-  const byId = new Map(resources.map((r) => [r.id, r]));
-  const resolve = (ids: string[]) =>
-    sectionResources(ids, resources, modules, courseId);
-  const rows = resolve(active.resourceIds);
+  const resourceIndex = useMemo(
+    () => buildResourceIndex(resources, modules),
+    [resources, modules],
+  );
+  const rows = useMemo(
+    () => sectionResources(active.resourceIds, resources, modules, courseId, resourceIndex),
+    [active.resourceIds, resources, modules, courseId, resourceIndex],
+  );
 
   const select = (id: string) => {
     setSelection(id);
     setPage(undefined);
   };
-  const entries = byDate(active.entries ?? []);
+  const entries = useMemo(() => byDate(active.entries ?? []), [active.entries]);
   const nextEntry = entries.find((e) => e.date && e.date >= today);
   const chapterLayout = map.sections.some((s) =>
     /^chapter\s+\d/i.test(s.title),
@@ -268,31 +274,40 @@ export function InterpretedOverview({
     e.sourceId.startsWith("page:"),
   )?.sourceId;
   const shownPage = page ?? source;
-  const covered = new Set(
-    map.sections.flatMap((s) =>
-      resolve([
+  const { other, essentials } = useMemo(() => {
+    const covered = new Set<string>();
+    for (const s of map.sections) {
+      const ids = [
         ...s.resourceIds,
         ...(s.entries ?? []).flatMap((e) => e.resourceIds),
-      ]).map((r) => r.href),
-    ),
-  );
-  map.essentials.forEach((e) => {
-    const r = byId.get(e.resourceId);
-    if (r) covered.add(r.href);
-  });
-  const other = resources.filter(
-    (r) =>
-      !covered.has(r.href) &&
-      !r.id.startsWith("module:") &&
-      !r.id.startsWith("item:"),
-  );
-  const essentials = map.essentials.flatMap((e) => {
-    const r = byId.get(e.resourceId);
-    return r ? [{ label: e.label, href: r.href }] : [];
-  });
+      ];
+      for (const r of sectionResources(ids, resources, modules, courseId, resourceIndex)) {
+        covered.add(r.href);
+      }
+    }
+    for (const e of map.essentials) {
+      const r = resourceIndex.byId.get(e.resourceId);
+      if (r) covered.add(r.href);
+    }
+    return {
+      other: resources.filter(
+        (r) =>
+          !covered.has(r.href) &&
+          !r.id.startsWith("module:") &&
+          !r.id.startsWith("item:"),
+      ),
+      essentials: map.essentials.flatMap((e) => {
+        const r = resourceIndex.byId.get(e.resourceId);
+        return r ? [{ label: e.label, href: r.href }] : [];
+      }),
+    };
+  }, [map, resources, modules, courseId, resourceIndex]);
   // Resource and chapter lists always draw their kind icon, as Modules rows
   // do; the section's material keeps it only when the icons tell rows apart.
-  const entryLinks = entries.map((e) => resolve(e.resourceIds));
+  const entryLinks = useMemo(
+    () => entries.map((e) => sectionResources(e.resourceIds, resources, modules, courseId, resourceIndex)),
+    [entries, resources, modules, courseId, resourceIndex],
+  );
   const rowIcons = iconsDiffer(rows.map((r) => resourceIcon(r.href)));
   const planTitle = chapterLayout
     ? "Chapters"

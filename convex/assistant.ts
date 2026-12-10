@@ -112,14 +112,16 @@ export const messages = query({
     if (row === null) {
       return { page: [], isDone: true, continueCursor: "", streams: undefined };
     }
-    const paginated = await listUIMessages(ctx, components.agent, {
-      threadId: args.threadId,
-      paginationOpts: args.paginationOpts,
-    });
-    const streams = await syncStreams(ctx, components.agent, {
-      threadId: args.threadId,
-      streamArgs: args.streamArgs,
-    });
+    const [paginated, streams] = await Promise.all([
+      listUIMessages(ctx, components.agent, {
+        threadId: args.threadId,
+        paginationOpts: args.paginationOpts,
+      }),
+      syncStreams(ctx, components.agent, {
+        threadId: args.threadId,
+        streamArgs: args.streamArgs,
+      }),
+    ]);
     return { ...paginated, streams };
   },
 });
@@ -216,9 +218,11 @@ export const stop = mutation({
       threadId: row.threadId,
       includeStatuses: ["streaming"],
     });
-    for (const stream of streams) {
-      await abortStream(ctx, components.agent, { streamId: stream.streamId, reason: "Stopped" });
-    }
+    await Promise.all(
+      streams.map((stream) =>
+        abortStream(ctx, components.agent, { streamId: stream.streamId, reason: "Stopped" }),
+      ),
+    );
     return null;
   },
 });

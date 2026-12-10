@@ -6,8 +6,8 @@ import { extensionOf } from "./file-kinds";
 import { iconsDiffer, ROW_ICON } from "./overview-icons";
 import { isDone, isOverdue } from "@/lib/agenda";
 import {
-  DAY_MS,
   addDays,
+  dayDiff,
   dayKeyOf,
   formatDayShort,
   formatMonthDay,
@@ -161,7 +161,7 @@ function externalLabel(href: string | undefined): string {
 // ── weeks ───────────────────────────────────────────────────────────────────
 
 function daysBetween(from: string, to: string): number {
-  return Math.round((startOfDay(to).getTime() - startOfDay(from).getTime()) / DAY_MS);
+  return dayDiff(from, to);
 }
 
 /** "Week 4 — Threads" → 4. Canvas names are the only week source we get. */

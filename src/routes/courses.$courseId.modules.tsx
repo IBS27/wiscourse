@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { createFileRoute, Link, useRouterState } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { FolderOpen, Layers } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { ModuleAccordion } from "@/components/course/module-accordion";

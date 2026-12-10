@@ -245,19 +245,24 @@ export function buildDayModels(input: CalendarInput): Map<string, DayModel> {
   }
 
   for (const model of models.values()) {
-    model.due.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.title.localeCompare(b.title));
-    model.planned.sort((a, b) => a.title.localeCompare(b.title));
-    model.allDay.sort((a, b) => a.title.localeCompare(b.title));
+    model.due.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || compareTitle(a.title, b.title));
+    model.planned.sort((a, b) => compareTitle(a.title, b.title));
+    model.allDay.sort((a, b) => compareTitle(a.title, b.title));
     model.blocks.sort(byStartThenLongest);
   }
   return models;
+}
+
+const titleCollator = new Intl.Collator("en-US");
+function compareTitle(a: string, b: string): number {
+  return a === b ? 0 : titleCollator.compare(a, b);
 }
 
 function byStartThenLongest(a: TimeBlock, b: TimeBlock): number {
   return (
     a.startMinute - b.startMinute ||
     b.endMinute - b.startMinute - (a.endMinute - a.startMinute) ||
-    a.title.localeCompare(b.title)
+    compareTitle(a.title, b.title)
   );
 }
 

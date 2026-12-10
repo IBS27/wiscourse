@@ -2,7 +2,7 @@
 // and return "YYYY-MM-DDTHH:mm" (or a bare "YYYY-MM-DD"), never instants,
 // so the model does no offset arithmetic.
 
-import { dayKeyIn, minuteOfDayIn, weekdayOfKey, zonedToUtc } from "./zones";
+import { formatDayKey, weekdayOfKey, zonedParts, zonedToUtc } from "./zones";
 
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
@@ -62,8 +62,8 @@ function pad(n: number): string {
 
 /** "YYYY-MM-DDTHH:mm" on the clock in `timeZone`. */
 export function localIso(ms: number, timeZone: string): string {
-  const minute = minuteOfDayIn(ms, timeZone);
-  return `${dayKeyIn(ms, timeZone)}T${pad(Math.floor(minute / 60))}:${pad(minute % 60)}`;
+  const p = zonedParts(ms, timeZone);
+  return `${formatDayKey(p.year, p.month, p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
 }
 
 export function clock(minute: number): string {

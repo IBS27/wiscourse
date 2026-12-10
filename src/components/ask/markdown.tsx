@@ -42,11 +42,13 @@ const components: Components = {
   img: () => null,
 };
 
+const REMARK_PLUGINS = [remarkGfm];
+
 /** Assistant prose. Raw HTML in the text is never rendered. */
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn(PROSE, "text-[14px] leading-[1.65] [&_p]:mb-3 [&_ul]:mb-3 [&_ol]:mb-3 [&_li]:my-1", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} skipHtml>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} skipHtml>
         {text}
       </ReactMarkdown>
     </div>

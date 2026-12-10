@@ -9,7 +9,12 @@ const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as
   | string
   | undefined;
 
-const router = createRouter({ routeTree, defaultErrorComponent: RouteError });
+const router = createRouter({
+  routeTree,
+  defaultErrorComponent: RouteError,
+  defaultPreload: "intent",
+  defaultPreloadDelay: 50,
+});
 
 declare module "@tanstack/react-router" {
   interface Register {

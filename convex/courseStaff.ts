@@ -85,9 +85,8 @@ export const save = internalMutation({
         q.eq("userId", a.userId).eq("canvasId", a.courseCanvasId),
       )
       .unique();
-    if (course) {
-      if (!sameValue(course.verifiedInstructors, a.instructors))
-        await ctx.db.patch(course._id, { verifiedInstructors: a.instructors, syncedAt: Date.now() });
+    if (course && !sameValue(course.verifiedInstructors, a.instructors)) {
+      await ctx.db.patch(course._id, { verifiedInstructors: a.instructors, syncedAt: Date.now() });
       await syncListSummary(ctx, "courses", { ...course, verifiedInstructors: a.instructors });
     }
     return null;
@@ -109,6 +108,15 @@ export const refresh = internalAction({
     } while (cursor !== null);
     let instructors = identifyInstructors(text, course.instructors ?? []);
     if (!instructors.length) {
+      const cachedPdfText = await ctx.runQuery(internal.courseStaff.cachedDocumentsText, args);
+      if (cachedPdfText) {
+        instructors = identifyInstructors(
+          text + "\n" + cachedPdfText,
+          course.instructors ?? [],
+        );
+      }
+    }
+    if (!instructors.length) {
       const pdfText = await ctx.runAction(internal.filePreview.staffText, args);
       instructors = identifyInstructors(
         text + "\n" + pdfText,
@@ -117,6 +125,20 @@ export const refresh = internalAction({
     }
     await ctx.runMutation(internal.courseStaff.save, { ...args, instructors });
     return null;
+  },
+});
+
+export const cachedDocumentsText = internalQuery({
+  args: { userId: v.string(), courseCanvasId: v.number() },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const docs = await ctx.db
+      .query("courseDocuments")
+      .withIndex("by_user_course_file", (q) =>
+        q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId),
+      )
+      .take(10);
+    return docs.map((d) => d.text).join("\n");
   },
 });
 
@@ -157,9 +179,8 @@ export const roster = internalMutation({
         q.eq("userId", a.userId).eq("canvasId", a.courseCanvasId),
       )
       .unique();
-    if (course) {
-      if (!sameValue(course.instructors, a.instructors))
-        await ctx.db.patch(course._id, { instructors: a.instructors, syncedAt: Date.now() });
+    if (course && !sameValue(course.instructors, a.instructors)) {
+      await ctx.db.patch(course._id, { instructors: a.instructors, syncedAt: Date.now() });
       await syncListSummary(ctx, "courses", { ...course, instructors: a.instructors });
     }
     return null;

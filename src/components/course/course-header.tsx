@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { Link, useLocation } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, ArrowUpRight, ExternalLink, Search } from "lucide-react";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import { COURSE_CONTENT } from "./content-width";

@@ -1,6 +1,6 @@
 import { useTodoList } from "@/lib/list-queries";
 import { useCallback, useMemo } from "react";
-import { useQuery } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import type { TodoItem } from "../../../convex/todos";
 import type { FileDoc, ModuleItemDoc, StatusContext } from "./module-utils";

@@ -1,14 +1,61 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { useQuery } from "convex/react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { useQuery } from "./convex-query";
 import { api } from "../../convex/_generated/api";
 import { dayKeyOf, startOfDay, addDays } from "./dates";
 import { classifyCourses, formatTerm } from "./terms";
 import { useDisplayTimeZone } from "./time-zone";
 import { courseLabel } from "./course-name";
+import { useMediaQuery, useSharedClock } from "./clock";
 
 export type Course = NonNullable<
   ReturnType<typeof useQuery<typeof api.courses.list>>
 >[number];
+
+export type CoursesValue = ReturnType<typeof computeCourses>;
+
+function computeCourses(courses: Course[] | undefined, now: number) {
+  const list = courses ?? [];
+  const byId = new Map(list.map((c) => [c.canvasId, c]));
+  const sets = classifyCourses(list, now);
+  const visible = sets.current.filter((c) => !c.hidden);
+  const other = sets.other.filter((c) => !c.hidden);
+  return {
+    loading: courses === undefined,
+    courses: list,
+    current: sets.current,
+    active: [...sets.current, ...sets.other],
+    past: sets.past,
+    termName: formatTerm(sets.termName),
+    visible,
+    other,
+    filterable: [...visible, ...other],
+    byId,
+    label: (canvasId: number | undefined) => {
+      const c = canvasId === undefined ? undefined : byId.get(canvasId);
+      return c === undefined ? undefined : courseLabel(c);
+    },
+    color: (canvasId: number | undefined) => courseColorVar(byId.get(canvasId ?? -1)?.color),
+  };
+}
+
+const CoursesContext = createContext<CoursesValue | null>(null);
+
+/** Computes `classifyCourses` and the `byId` map once for the whole app. */
+export function CoursesProvider({ children }: { children: ReactNode }) {
+  const courses = useQuery(api.courses.list);
+  const [now] = useState(() => Date.now());
+  const value = useMemo(() => computeCourses(courses, now), [courses, now]);
+  return createElement(CoursesContext, { value }, children);
+}
 
 /**
  * Every consumer says which set it means: `visible` (this term, not hidden),
@@ -16,34 +63,15 @@ export type Course = NonNullable<
  * `filterable` (visible + other — what a course picker offers), `past`,
  * `active` (hidden included) or `courses` for all of them.
  */
-export function useCourses() {
-  const courses = useQuery(api.courses.list);
-  // Term boundaries move by days, so one reading per mount is plenty.
+export function useCourses(): CoursesValue {
+  const shared = useContext(CoursesContext);
+  const courses = useQuery(api.courses.list, shared !== null ? "skip" : {});
   const [now] = useState(() => Date.now());
-  return useMemo(() => {
-    const list = courses ?? [];
-    const byId = new Map(list.map((c) => [c.canvasId, c]));
-    const sets = classifyCourses(list, now);
-    const visible = sets.current.filter((c) => !c.hidden);
-    const other = sets.other.filter((c) => !c.hidden);
-    return {
-      loading: courses === undefined,
-      courses: list,
-      current: sets.current,
-      active: [...sets.current, ...sets.other],
-      past: sets.past,
-      termName: formatTerm(sets.termName),
-      visible,
-      other,
-      filterable: [...visible, ...other],
-      byId,
-      label: (canvasId: number | undefined) => {
-        const c = canvasId === undefined ? undefined : byId.get(canvasId);
-        return c === undefined ? undefined : courseLabel(c);
-      },
-      color: (canvasId: number | undefined) => courseColorVar(byId.get(canvasId ?? -1)?.color),
-    };
-  }, [courses, now]);
+  const fallback = useMemo(
+    () => (shared !== null ? null : computeCourses(courses, now)),
+    [shared, courses, now],
+  );
+  return shared ?? fallback!;
 }
 
 export { courseLabel, courseTitle, shortCode } from "./course-name";
@@ -82,25 +110,11 @@ export function useToday(): string {
   return useSyncExternalStore(subscribeToday, todaySnapshot, todaySnapshot);
 }
 
-export function useNow(intervalMs = 60_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(t);
-  }, [intervalMs]);
-  return now;
+export function useNow(intervalMs = 60_000, active = true): number {
+  return useSharedClock(intervalMs, active);
 }
 
 /** True below Tailwind's `md` breakpoint. */
 export function useIsMobile(): boolean {
-  const [mobile, setMobile] = useState(
-    () => window.matchMedia("(max-width: 767px)").matches,
-  );
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 767px)");
-    const on = () => setMobile(mq.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-  return mobile;
+  return useMediaQuery("(max-width: 767px)");
 }

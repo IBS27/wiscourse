@@ -1,6 +1,6 @@
+import { useMemo } from "react";
 import { Clock } from "lucide-react";
 import {
-  contentItems,
   groupModulesByWeek,
   itemCountLabel,
   lockReason,
@@ -32,18 +32,29 @@ export function ModuleTimeline({
   courseStartKey: string | undefined;
   todayKey: string;
 }) {
-  const groups = groupModulesByWeek(modules, courseStartKey);
-  const byId = new Map<number, ModuleDoc>(modules.map((m) => [m.canvasId, m]));
-  const thisWeek = startOfMondayWeek(todayKey);
-  const showIcon = showsItemIcons(modules);
+  const groups = useMemo(
+    () => groupModulesByWeek(modules, courseStartKey),
+    [modules, courseStartKey],
+  );
+  const byId = useMemo(
+    () => new Map<number, ModuleDoc>(modules.map((m) => [m.canvasId, m])),
+    [modules],
+  );
+  const thisWeek = useMemo(() => startOfMondayWeek(todayKey), [todayKey]);
+  const showIcon = useMemo(() => showsItemIcons(modules), [modules]);
 
   return (
     <div className="pb-6">
       {groups.map((group) => {
         const current = group.weekStart === thisWeek;
         const open = group.modules.filter((m) => m.state !== "locked");
-        const viewed = open.reduce((n, m) => n + moduleProgress(m, ctx.isSeen).viewed, 0);
-        const total = open.reduce((n, m) => n + contentItems(m.items).length, 0);
+        let viewed = 0;
+        let total = 0;
+        for (const m of open) {
+          const progress = moduleProgress(m, ctx.isSeen);
+          viewed += progress.viewed;
+          total += progress.total;
+        }
 
         return (
           <section

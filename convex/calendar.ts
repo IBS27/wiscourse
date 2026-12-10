@@ -123,7 +123,8 @@ export const deleteEvent = mutation({
     const userId = await requireUserId(ctx);
     const existing = await ctx.db.get(args.id);
     if (existing === null || existing.userId !== userId) return null;
-    await deleteLocalEvent(ctx, userId, args.id);
+    if (existing.source !== "local") throw new Error("Canvas events are read-only");
+    await ctx.db.delete(args.id);
     return null;
   },
 });

@@ -1,3 +1,4 @@
+import "./landing.css";
 import {
   useCallback, useEffect, useRef, useState, useSyncExternalStore,
   type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject,

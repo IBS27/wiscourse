@@ -3,7 +3,7 @@
 // timeline (or, for a day with nothing timed, a short note in its place).
 // Swipe the strip for the next week, the body for the next day.
 
-import { useRef, type ReactNode, type TouchEvent } from "react";
+import { useMemo, useRef, type ReactNode, type TouchEvent } from "react";
 import type { DayModel, CalendarEvent, TimeBlock } from "@/lib/calendar";
 import {
   blockGeometry,
@@ -157,7 +157,8 @@ export function DayTimeline({
 }) {
   const { color } = useCourses();
   const bounds = GRID_BOUNDS;
-  const blocks = layoutBlocks(model?.blocks ?? []);
+  const rawBlocks = model?.blocks;
+  const blocks = useMemo(() => layoutBlocks(rawBlocks ?? []), [rawBlocks]);
   const nowMinute = minuteOf(now, zone);
   const nowTop = minuteOffset(nowMinute, bounds);
   const showNow = day === todayKey;

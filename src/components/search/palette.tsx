@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { FunctionReturnType } from "convex/server";
 import { LoaderCircle, Search, SearchX, X } from "lucide-react";
@@ -115,16 +116,19 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
   const items = useMemo(() => (index === undefined ? [] : buildSearchItems(index)), [index]);
   const byKey = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
 
+  const browsing = scope === undefined && filter === "all" && query.trim().length < 2;
+
   const pool = useMemo(() => {
+    if (browsing) return [];
     const inScope =
       scope === undefined
         ? items
         : items.filter((i) => i.courseCanvasId === scope && i.kind !== "course");
     return filterByType(inScope, filter);
-  }, [items, scope, filter]);
+  }, [browsing, items, scope, filter]);
 
-  const hits = useMemo(() => rankItems(pool, query, now), [pool, query, now]);
-  const groups = useMemo(() => groupHits(hits, scope !== undefined), [hits, scope]);
+  const hits = useMemo(() => (browsing ? [] : rankItems(pool, query, now)), [browsing, pool, query, now]);
+  const groups = useMemo(() => (browsing ? [] : groupHits(hits, scope !== undefined)), [browsing, hits, scope]);
 
   const onChange = (value: string) => {
     const parsed = parseScopedQuery(value, currentCourses);
@@ -159,117 +163,119 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
     };
   };
 
-  const browsing = scope === undefined && filter === "all" && query.trim().length < 2;
-
-  const sections: EntrySection[] = [];
-  if (browsing) {
-    sections.push({
-      id: "actions",
-      label: "Actions",
-      entries: [
-        { id: "action:new-task", type: "action", action: "new-task", label: "New task" },
-        {
-          id: "action:sync",
-          type: "action",
-          action: "sync",
-          label: "Sync now",
-          note: syncNote(info, now),
-        },
-        { id: "action:theme", type: "action", action: "theme", label: "Toggle theme" },
-      ],
-    });
-
-    const recent: Entry[] = [];
-    const used = new Set<string>();
-    for (const row of recents ?? []) {
-      const kind = RECENT_TO_KIND[row.kind];
-      const item = kind === undefined ? undefined : byKey.get(keyOf(kind, row.canvasId));
-      if (item === undefined || used.has(item.id)) continue;
-      used.add(item.id);
-      recent.push({ id: `recent:${item.id}`, type: "result", item, ranges: [], ago: row.seenAt });
-      if (recent.length === 5) break;
-    }
-    if (recent.length > 0) sections.push({ id: "recent", label: "Recent", entries: recent });
-
-    if (visible.length > 0) {
-      sections.push({
-        id: "goto",
-        label: "Go to",
-        entries: visible.slice(0, 9).map((course, i) => ({
-          id: `goto:${course.canvasId}`,
-          type: "result",
-          item: {
-            id: keyOf("course", course.canvasId),
-            kind: "course",
-            canvasId: course.canvasId,
-            courseCanvasId: course.canvasId,
-            title: courseTitle(course),
-            folded: "",
-            htmlUrl:
-              byKey.get(keyOf("course", course.canvasId))?.htmlUrl ?? courseHref(course.canvasId),
-            courseCode: course.courseCode,
-          },
-          ranges: [],
-          kbd: `⌥${i + 1}`,
-        })),
-      });
-    }
-  } else {
-    for (const group of groups) {
-      const open = expanded.has(group.id);
-      const shown = open ? group.hits : group.hits.slice(0, GROUP_PREVIEW);
-      const entries: Entry[] = shown.map((hit) => {
-        // Courses read by their plain title; the short code sits in the course column.
-        const course = hit.item.kind === "course" ? byId.get(hit.item.canvasId) : undefined;
-        if (course === undefined) {
-          return { id: hit.item.id, type: "result", item: hit.item, ranges: hit.ranges };
-        }
-        const title = courseTitle(course);
-        return {
-          id: hit.item.id,
-          type: "result",
-          item: { ...hit.item, title },
-          ranges: matchRanges(query, title),
-        };
-      });
-      if (!open && group.hits.length > shown.length) {
-        entries.push({
-          id: `show-all:${group.id}`,
-          type: "showAll",
-          group: group.id,
-          label: `Show all ${group.hits.length}`,
-        });
-      }
-      sections.push({ id: group.id, label: group.label, entries });
-    }
-
-    if (query.trim().length >= 2) {
-      sections.push({
+  const sections = useMemo<EntrySection[]>(() => {
+    const out: EntrySection[] = [];
+    if (browsing) {
+      out.push({
         id: "actions",
         label: "Actions",
         entries: [
+          { id: "action:new-task", type: "action", action: "new-task", label: "New task" },
           {
-            id: "action:new-task",
+            id: "action:sync",
             type: "action",
-            action: "new-task",
-            label: `New task “${query.trim()}”`,
+            action: "sync",
+            label: "Sync now",
+            note: syncNote(info, now),
           },
+          { id: "action:theme", type: "action", action: "theme", label: "Toggle theme" },
         ],
       });
-    }
-  }
 
-  const entries = sections.flatMap((s) => s.entries);
+      const recent: Entry[] = [];
+      const used = new Set<string>();
+      for (const row of recents ?? []) {
+        const kind = RECENT_TO_KIND[row.kind];
+        const item = kind === undefined ? undefined : byKey.get(keyOf(kind, row.canvasId));
+        if (item === undefined || used.has(item.id)) continue;
+        used.add(item.id);
+        recent.push({ id: `recent:${item.id}`, type: "result", item, ranges: [], ago: row.seenAt });
+        if (recent.length === 5) break;
+      }
+      if (recent.length > 0) out.push({ id: "recent", label: "Recent", entries: recent });
+
+      if (visible.length > 0) {
+        out.push({
+          id: "goto",
+          label: "Go to",
+          entries: visible.slice(0, 9).map((course, i) => ({
+            id: `goto:${course.canvasId}`,
+            type: "result",
+            item: {
+              id: keyOf("course", course.canvasId),
+              kind: "course",
+              canvasId: course.canvasId,
+              courseCanvasId: course.canvasId,
+              title: courseTitle(course),
+              folded: "",
+              htmlUrl:
+                byKey.get(keyOf("course", course.canvasId))?.htmlUrl ?? courseHref(course.canvasId),
+              courseCode: course.courseCode,
+            },
+            ranges: [],
+            kbd: `⌥${i + 1}`,
+          })),
+        });
+      }
+    } else {
+      for (const group of groups) {
+        const open = expanded.has(group.id);
+        const shown = open ? group.hits : group.hits.slice(0, GROUP_PREVIEW);
+        const groupEntries: Entry[] = shown.map((hit) => {
+          // Courses read by their plain title; the short code sits in the course column.
+          const course = hit.item.kind === "course" ? byId.get(hit.item.canvasId) : undefined;
+          if (course === undefined) {
+            return { id: hit.item.id, type: "result", item: hit.item, ranges: hit.ranges };
+          }
+          const title = courseTitle(course);
+          return {
+            id: hit.item.id,
+            type: "result",
+            item: { ...hit.item, title },
+            ranges: matchRanges(query, title),
+          };
+        });
+        if (!open && group.hits.length > shown.length) {
+          groupEntries.push({
+            id: `show-all:${group.id}`,
+            type: "showAll",
+            group: group.id,
+            label: `Show all ${group.hits.length}`,
+          });
+        }
+        out.push({ id: group.id, label: group.label, entries: groupEntries });
+      }
+
+      if (query.trim().length >= 2) {
+        out.push({
+          id: "actions",
+          label: "Actions",
+          entries: [
+            {
+              id: "action:new-task",
+              type: "action",
+              action: "new-task",
+              label: `New task “${query.trim()}”`,
+            },
+          ],
+        });
+      }
+    }
+    return out;
+  }, [browsing, info, now, recents, byKey, visible, groups, expanded, byId, query]);
+
+  const entries = useMemo(() => sections.flatMap((s) => s.entries), [sections]);
   const activeIndex = Math.max(
     0,
     entries.findIndex((e) => e.id === selectedId),
   );
   const current = entries[activeIndex];
+  const currentId = current?.id;
 
   useEffect(() => {
-    if (current === undefined) return;
-    document.getElementById(rowDomId(current.id))?.scrollIntoView({ block: "nearest" });
-  }, [current]);
+    if (currentId === undefined) return;
+    document.getElementById(rowDomId(currentId))?.scrollIntoView({ block: "nearest" });
+  }, [currentId]);
 
   const activate = (entry: Entry | undefined, inCanvas: boolean) => {
     if (entry === undefined) return;

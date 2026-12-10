@@ -1,5 +1,5 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation } from "convex/react";
 import { ChevronDown, ChevronRight, Megaphone, Plus } from "lucide-react";
@@ -18,6 +18,7 @@ import { groupFeed } from "@/lib/feed";
 import { FirstSyncCard } from "@/components/agenda/first-sync";
 import { buildAgenda, agendaDay, isDone, type Bucket } from "@/lib/agenda";
 import { dayKeyOf, formatDay, formatDayLong, formatDayMedium } from "@/lib/dates";
+import { useMediaQuery } from "@/lib/clock";
 import { useNow, useToday } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
@@ -37,10 +38,25 @@ function Home() {
   const quickAdd = useQuickAdd();
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<Bucket["id"]>>(new Set());
+  const isXl = useMediaQuery("(min-width: 1280px)");
 
-  const buckets = items ? buildAgenda(items, { todayKey: today, now }) : undefined;
-  const dayItems =
-    items && selectedDay ? itemsOnDay(items, selectedDay, today, now) : undefined;
+  const buckets = useMemo(
+    () => (items ? buildAgenda(items, { todayKey: today, now }) : undefined),
+    [items, today, now],
+  );
+  const dayItems = useMemo(
+    () => (items && selectedDay ? itemsOnDay(items, selectedDay, today, now) : undefined),
+    [items, selectedDay, today, now],
+  );
+  const slippedToday = useMemo(
+    () =>
+      buckets?.some(
+        (x) =>
+          x.id === "overdue" &&
+          x.items.some((it) => it.dueAt !== undefined && dayKeyOf(it.dueAt) === today),
+      ) ?? false,
+    [buckets, today],
+  );
   const showFirstSync = info?.connected === true && info.firstSync;
 
   return (
@@ -92,7 +108,7 @@ function Home() {
             />
           )}
 
-          <MobileNew todayKey={today} now={now} />
+          {!isXl && <MobileNew todayKey={today} now={now} />}
 
           <div className="pt-0 pb-[26px] md:pt-[6px]">
             {items === undefined ? (
@@ -121,9 +137,7 @@ function Home() {
                   expanded={expanded.has(b.id)}
                   onExpand={() => setExpanded((prev) => new Set(prev).add(b.id))}
                   // Something due earlier today already sits in Overdue.
-                  slippedToday={buckets!.some(
-                    (x) => x.id === "overdue" && x.items.some((it) => it.dueAt !== undefined && dayKeyOf(it.dueAt) === today),
-                  )}
+                  slippedToday={slippedToday}
                 />
               ))
             )}
@@ -138,7 +152,7 @@ function Home() {
           </div>
         </div>
 
-        <NewRail todayKey={today} now={now} />
+        {isXl && <NewRail todayKey={today} now={now} />}
       </div>
     </div>
   );

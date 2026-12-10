@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderOpen, Images, Lock } from "lucide-react";
 import { FileTypeIcon } from "./file-icon";
 import {
@@ -41,12 +41,19 @@ export function FileColumn({
   onSelectFile: (canvasId: number) => void;
   className?: string;
 }) {
-  const crumbs = folderPath(tree, folder?.folder.canvasId);
+  const folderId = folder?.folder.canvasId;
+  const crumbs = useMemo(() => folderPath(tree, folderId), [tree, folderId]);
   const atRoot = crumbs.length <= 1;
   const parent = crumbs.length >= 2 ? crumbs[crumbs.length - 2] : undefined;
-  const recent = atRoot ? recentFiles(tree, RECENT_COUNT) : [];
+  const recent = useMemo(
+    () => (atRoot ? recentFiles(tree, RECENT_COUNT) : []),
+    [atRoot, tree],
+  );
   const empty = (folder?.children.length ?? 0) === 0 && (folder?.files.length ?? 0) === 0;
-  const { named, assets } = splitAssetFolders(folder?.children ?? []);
+  const { named, assets } = useMemo(
+    () => splitAssetFolders(folder?.children ?? []),
+    [folder?.children],
+  );
   const assetFiles = assets.reduce((n, node) => n + node.totalFiles, 0);
   // Keyed to the folder, so the group starts folded in every folder.
   const [assetsOpenIn, setAssetsOpenIn] = useState<number>();

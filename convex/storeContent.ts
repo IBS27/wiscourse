@@ -11,7 +11,7 @@ import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { completionRequirement, moduleItemType, moduleState } from "./schema";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
-import { pruneCourseRows, upsertByCanvasId } from "./lib/upsert";
+import { upsertByCanvasId } from "./lib/upsert";
 
 // Row validators mirror the schema tables minus the columns this layer
 // fills in itself (userId, courseCanvasId, syncedAt).
@@ -101,16 +101,10 @@ export const upsertModules = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "modules", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "modules",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "modules", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -128,16 +122,10 @@ export const upsertModuleItems = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "moduleItems", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "moduleItems",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "moduleItems", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -155,16 +143,10 @@ export const upsertPages = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "pages", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "pages",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "pages", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -182,16 +164,10 @@ export const upsertFolders = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "folders", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "folders",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "folders", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -209,16 +185,10 @@ export const upsertFiles = internalMutation({
       ...row,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "files", args.userId, rows);
-    if (args.prune) {
-      await pruneCourseRows(
-        ctx,
-        "files",
-        args.userId,
-        args.courseCanvasId,
-        rows.map((row) => row.canvasId),
-      );
-    }
+    await upsertByCanvasId(ctx, "files", args.userId, rows, undefined, {
+      courseCanvasId: args.courseCanvasId,
+      prune: args.prune,
+    });
     return null;
   },
 });
@@ -241,11 +211,17 @@ export const prunePages = internalMutation({
     if (pages.length > 2000)
       throw new Error("Course page snapshot exceeds 2000 pages");
     const keep = new Set(args.keepCanvasIds);
-    if (pages.some((page) => !keep.has(page.canvasId))) await touchInterpretation(ctx, args.userId, args.courseCanvasId);
-    for (const page of pages) {
-      if (keep.has(page.canvasId)) continue;
-      await ctx.db.delete(page._id);
-      await removeSearchEntry(ctx, "pages", args.userId, page.canvasId);
+    const toDelete = pages.filter((page) => !keep.has(page.canvasId));
+    if (toDelete.length > 0) {
+      await Promise.all([
+        touchInterpretation(ctx, args.userId, args.courseCanvasId),
+        ...toDelete.map(async (page) => {
+          await Promise.all([
+            ctx.db.delete(page._id),
+            removeSearchEntry(ctx, "pages", args.userId, page.canvasId),
+          ]);
+        }),
+      ]);
     }
     return null;
   },
@@ -296,11 +272,15 @@ export const setFrontPage = internalMutation({
       .take(100);
     if (previous.length === 100)
       throw new Error("Too many front pages for one course");
-    for (const page of previous) {
-      if (page.canvasId !== args.canvasId) {
-        await touchInterpretation(ctx, args.userId, args.courseCanvasId);
-        await ctx.db.patch(page._id, { isFrontPage: false, syncedAt: Date.now() });
-      }
+    const stale = previous.filter((page) => page.canvasId !== args.canvasId);
+    if (stale.length > 0) {
+      const now = Date.now();
+      await Promise.all([
+        touchInterpretation(ctx, args.userId, args.courseCanvasId),
+        ...stale.map((page) =>
+          ctx.db.patch(page._id, { isFrontPage: false, syncedAt: now }),
+        ),
+      ]);
     }
     return null;
   },

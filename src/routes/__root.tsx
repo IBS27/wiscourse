@@ -1,13 +1,17 @@
 import { DraftRoute } from "@/lib/drafts";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { createRootRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Sidebar } from "@/components/app/sidebar";
-import { BottomTabs } from "@/components/app/bottom-tabs";
 import { QuickAddProvider } from "@/components/app/quick-add";
 import { CommandPalette } from "@/components/search/command-palette";
 import { useActivityHeartbeat } from "@/lib/activity";
+import { CoursesProvider, useIsMobile } from "@/lib/hooks";
 import { useTimeZonePreference } from "@/lib/time-zone";
 import { cn } from "@/lib/utils";
+
+const LazyBottomTabs = lazy(() =>
+  import("@/components/app/bottom-tabs").then((m) => ({ default: m.BottomTabs })),
+);
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -15,27 +19,44 @@ export const Route = createRootRoute({
 
 function RootLayout() {
   // Chats own the full screen on mobile: the composer sits where the tabs would.
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const inAsk = pathname.startsWith("/ask");
+  const inAsk = useRouterState({ select: (s) => s.location.pathname.startsWith("/ask") });
+  const mobile = useIsMobile();
   // Quick-add is app-wide: its draft stays outside the route scope, so it
   // stays open across navigation as before.
   return (
-    <QuickAddProvider>
-      <TimeZoneSync />
-      <ActivityHeartbeat />
-      <AskShortcut />
-      <DraftRoute path={pathname}>
-        <div className="flex min-h-dvh">
-          <Sidebar />
-          <main className={cn("flex min-h-dvh min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto md:pb-0", inAsk ? "h-dvh" : "pb-[calc(96px+env(safe-area-inset-bottom))]")}>
-            <Outlet />
-          </main>
-        </div>
-        {!inAsk && <BottomTabs />}
-        <CommandPalette />
-      </DraftRoute>
-    </QuickAddProvider>
+    <CoursesProvider>
+      <QuickAddProvider>
+        <TimeZoneSync />
+        <ActivityHeartbeat />
+        <AskShortcut />
+        <RouteDraftBoundary>
+          <div className="flex min-h-dvh">
+            {!mobile && <Sidebar />}
+            <main
+              className={cn(
+                "flex min-h-dvh min-w-0 flex-1 flex-col md:h-dvh md:overflow-y-auto md:pb-0",
+                inAsk ? "h-dvh" : "pb-[calc(96px+env(safe-area-inset-bottom))]",
+              )}
+            >
+              <Outlet />
+            </main>
+          </div>
+          {mobile && !inAsk && (
+            <Suspense fallback={null}>
+              <LazyBottomTabs />
+            </Suspense>
+          )}
+          <CommandPalette />
+        </RouteDraftBoundary>
+      </QuickAddProvider>
+    </CoursesProvider>
   );
+}
+
+/** Isolates pathname subscriptions so navigation does not re-render RootLayout. */
+function RouteDraftBoundary({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  return <DraftRoute path={pathname}>{children}</DraftRoute>;
 }
 
 /** ⌘J starts a new chat from anywhere, even while typing. */

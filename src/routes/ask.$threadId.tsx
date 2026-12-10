@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useQuery } from "@/lib/convex-query";
 import { optimisticallySendMessage, useUIMessages } from "@convex-dev/agent/react";
 import { AlertTriangle, Archive, RotateCw } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -46,7 +47,10 @@ function Conversation() {
 }
 
 function Thread({ threadId, thread }: { threadId: string; thread: AskThread | undefined }) {
-  const now = useNow(5_000);
+  // Only tick every 5s while a reply is actually running (avoids re-rendering
+  // the entire message list every 5 seconds on idle chats).
+  const hasRunningMarker = thread?.runningSince !== undefined;
+  const now = useNow(5_000, hasRunningMarker);
   const { results, status, loadMore } = useUIMessages(
     api.assistant.messages,
     { threadId },
