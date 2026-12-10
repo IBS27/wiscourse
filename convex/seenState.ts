@@ -13,6 +13,7 @@ import {
 import type { Doc } from "./_generated/dataModel";
 import { entityKind } from "./schema";
 import { requireUserId } from "./lib/auth";
+import { syncInboxSeenEntries } from "./lib/projections";
 
 type EntityKind = Infer<typeof entityKind>;
 
@@ -82,6 +83,7 @@ export async function upsertSeen(
   kind: EntityKind,
   canvasId: number,
   seenVersion: string | undefined,
+  syncInbox = true,
 ): Promise<void> {
   const existing = await ctx.db
     .query("seenState")
@@ -89,12 +91,13 @@ export async function upsertSeen(
       q.eq("userId", userId).eq("kind", kind).eq("canvasId", canvasId),
     )
     .unique();
-  // Preserve legacy grade versions on assignment rows until they are split.
-  const row = { userId, kind, canvasId, seenAt: Date.now() };
+  const seenAt = Date.now();
+  const row = { userId, kind, canvasId, seenAt };
+  let resolvedVersion = seenVersion;
   if (existing === null) {
     await ctx.db.insert("seenState", { ...row, seenVersion });
   } else {
-    const nextVersion =
+    resolvedVersion =
       kind === "assignmentChange"
         ? String(
             Math.max(
@@ -105,8 +108,13 @@ export async function upsertSeen(
         : seenVersion;
     await ctx.db.patch(
       existing._id,
-      nextVersion === undefined ? row : { ...row, seenVersion: nextVersion },
+      resolvedVersion === undefined ? row : { ...row, seenVersion: resolvedVersion },
     );
+  }
+  if (syncInbox) {
+    await syncInboxSeenEntries(ctx, userId, [
+      { kind, canvasId, seenAt, seenVersion: resolvedVersion },
+    ]);
   }
 }
 
@@ -135,6 +143,14 @@ export const markUnseen = mutation({
         q.eq("userId", userId).eq("kind", args.kind).eq("canvasId", args.canvasId),
       )
       .unique();
+    const inboxUpdates: Array<{
+      kind: string;
+      canvasId: number;
+      seenAt: number;
+      seenVersion?: string;
+      remove?: boolean;
+      clearVersion?: boolean;
+    }> = [{ kind: args.kind, canvasId: args.canvasId, seenAt: Date.now(), remove: true }];
     if (args.kind === "grade") {
       // Clear the legacy grade version without changing the assignment's recency.
       const assignment = await ctx.db
@@ -145,6 +161,12 @@ export const markUnseen = mutation({
         .unique();
       if (assignment?.seenVersion !== undefined) {
         await ctx.db.patch(assignment._id, { seenVersion: undefined });
+        inboxUpdates.push({
+          kind: "assignment",
+          canvasId: args.canvasId,
+          seenAt: assignment.seenAt,
+          clearVersion: true,
+        });
       }
     } else if (args.kind === "assignment" && existing?.seenVersion !== undefined) {
       const grade = await ctx.db
@@ -161,9 +183,16 @@ export const markUnseen = mutation({
           seenAt: existing.seenAt,
           seenVersion: existing.seenVersion,
         });
+        inboxUpdates.push({
+          kind: "grade",
+          canvasId: args.canvasId,
+          seenAt: existing.seenAt,
+          seenVersion: existing.seenVersion,
+        });
       }
     }
     if (existing) await ctx.db.delete(existing._id);
+    await syncInboxSeenEntries(ctx, userId, inboxUpdates);
     return null;
   },
 });
@@ -186,11 +215,23 @@ export const markManySeen = mutation({
     for (const item of args.items) {
       byKey.set(`${item.kind}:${item.canvasId}`, item);
     }
-    await Promise.all(
-      [...byKey.values()].map((item) =>
-        upsertSeen(ctx, userId, item.kind, item.canvasId, item.seenVersion),
+    const uniqueItems = [...byKey.values()];
+    const seenAt = Date.now();
+    await Promise.all([
+      ...uniqueItems.map((item) =>
+        upsertSeen(ctx, userId, item.kind, item.canvasId, item.seenVersion, false),
       ),
-    );
+      syncInboxSeenEntries(
+        ctx,
+        userId,
+        uniqueItems.map((item) => ({
+          kind: item.kind,
+          canvasId: item.canvasId,
+          seenAt,
+          seenVersion: item.seenVersion,
+        })),
+      ),
+    ]);
     return null;
   },
 });

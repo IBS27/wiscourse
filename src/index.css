@@ -1,5 +1,35 @@
-@import "tailwindcss";
-@import "tw-animate-css";
+@import "tailwindcss" source("../src");
+
+@keyframes ui-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ui-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ui-dialog-in {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes ui-dialog-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.98); }
+}
+.ui-overlay[data-state="open"],
+.ui-menu[data-state="open"] {
+  animation: ui-fade-in 140ms ease-out both;
+}
+.ui-overlay[data-state="closed"],
+.ui-menu[data-state="closed"] {
+  animation: ui-fade-out 110ms ease-in both;
+}
+.ui-dialog[data-state="open"] {
+  animation: ui-dialog-in 150ms ease-out both;
+}
+.ui-dialog[data-state="closed"] {
+  animation: ui-dialog-out 110ms ease-in both;
+}
 
 @custom-variant dark (&:is(.dark *));
 

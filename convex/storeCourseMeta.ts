@@ -9,7 +9,12 @@
 import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { upsertByCanvasId } from "./lib/upsert";
-import { removeListSummary } from "./lib/listSummaries";
+import {
+  bumpIcsRevision,
+  rebuildCourseGrades,
+  rebuildCourseInboxSnapshot,
+  rebuildCourseTodoSnapshot,
+} from "./lib/projections";
 
 const assignmentGroupUpsert = v.object({
   canvasId: v.number(),
@@ -85,10 +90,13 @@ export const upsertAssignmentGroups = internalMutation({
       ...group,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "assignmentGroups", args.userId, rows, undefined, {
+    const res = await upsertByCanvasId(ctx, "assignmentGroups", args.userId, rows, undefined, {
       courseCanvasId: args.courseCanvasId,
       prune: args.prune,
     });
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await rebuildCourseGrades(ctx, args.userId, args.courseCanvasId);
+    }
     return null;
   },
 });
@@ -127,10 +135,16 @@ export const upsertQuizzes = internalMutation({
       ...quiz,
       courseCanvasId: args.courseCanvasId,
     }));
-    await upsertByCanvasId(ctx, "quizzes", args.userId, rows, undefined, {
+    const res = await upsertByCanvasId(ctx, "quizzes", args.userId, rows, undefined, {
       courseCanvasId: args.courseCanvasId,
       prune: args.prune,
     });
+    if (res.changedCount > 0 || res.deleted.length > 0) {
+      await Promise.all([
+        rebuildCourseTodoSnapshot(ctx, args.userId, args.courseCanvasId),
+        bumpIcsRevision(ctx, args.userId),
+      ]);
+    }
     return null;
   },
 });
@@ -147,34 +161,44 @@ export const upsertDiscussions = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const courseCanvasId = args.pruneCourseCanvasId;
-    if (courseCanvasId === undefined) {
-      await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions);
+    if (courseCanvasId !== undefined) {
+      const res = await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions, undefined, {
+        courseCanvasId,
+        pruneNonAnnouncements: true,
+      });
+      if (res.changedCount > 0 || res.deleted.length > 0) {
+        await Promise.all([
+          rebuildCourseInboxSnapshot(ctx, args.userId, courseCanvasId),
+          rebuildCourseTodoSnapshot(ctx, args.userId, courseCanvasId),
+          bumpIcsRevision(ctx, args.userId),
+        ]);
+      }
       return null;
     }
 
-    const existing = await ctx.db
-      .query("discussions")
-      .withIndex("by_user_course", (q) =>
-        q.eq("userId", args.userId).eq("courseCanvasId", courseCanvasId),
-      )
-      .collect();
-    await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions, undefined, {
-      existingByCanvasId: new Map(existing.map((r) => [r.canvasId, r])),
-    });
-    const keep = new Set(
-      args.discussions
-        .filter((discussion) => !discussion.isAnnouncement)
-        .map((discussion) => discussion.canvasId),
-    );
-    const toDelete = existing.filter((row) => !row.isAnnouncement && !keep.has(row.canvasId));
-    await Promise.all(
-      toDelete.map(async (row) => {
-        await Promise.all([
-          removeListSummary(ctx, "discussions", args.userId, row.canvasId),
-          ctx.db.delete(row._id),
-        ]);
-      }),
-    );
+    // Group cross-course discussions by courseCanvasId so per-course manifests stay in sync.
+    const byCourse = new Map<number, typeof args.discussions>();
+    for (const d of args.discussions) {
+      const bucket = byCourse.get(d.courseCanvasId);
+      if (bucket) bucket.push(d);
+      else byCourse.set(d.courseCanvasId, [d]);
+    }
+    const dirtyCourses: number[] = [];
+    for (const [cid, rows] of byCourse) {
+      const res = await upsertByCanvasId(ctx, "discussions", args.userId, rows, undefined, {
+        courseCanvasId: cid,
+      });
+      if (res.changedCount > 0 || res.deleted.length > 0) dirtyCourses.push(cid);
+    }
+    if (dirtyCourses.length > 0) {
+      await Promise.all([
+        ...dirtyCourses.flatMap((cid) => [
+          rebuildCourseInboxSnapshot(ctx, args.userId, cid),
+          rebuildCourseTodoSnapshot(ctx, args.userId, cid),
+        ]),
+        bumpIcsRevision(ctx, args.userId),
+      ]);
+    }
     return null;
   },
 });

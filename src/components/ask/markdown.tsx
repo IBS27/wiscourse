@@ -1,9 +1,10 @@
-import { memo, type MouseEvent } from "react";
+import { memo, useMemo, type MouseEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { EXTERNAL_LINK, INTERNAL_LINK, PROSE } from "@/lib/prose";
 import { cn } from "@/lib/utils";
+import { splitMarkdownBlocks } from "./markdown-blocks";
 
 function Anchor({ href, children }: { href?: string; children?: React.ReactNode }) {
   const navigate = useNavigate();
@@ -44,13 +45,22 @@ const components: Components = {
 
 const REMARK_PLUGINS = [remarkGfm];
 
+const MarkdownBlock = memo(function MarkdownBlock({ block }: { block: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} skipHtml>
+      {block}
+    </ReactMarkdown>
+  );
+});
+
 /** Assistant prose. Raw HTML in the text is never rendered. */
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   return (
     <div className={cn(PROSE, "text-[14px] leading-[1.65] [&_p]:mb-3 [&_ul]:mb-3 [&_ol]:mb-3 [&_li]:my-1", className)}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} skipHtml>
-        {text}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} block={block} />
+      ))}
     </div>
   );
 });

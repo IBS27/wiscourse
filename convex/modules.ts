@@ -13,6 +13,15 @@ export const listByCourse = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
 
+    // 1-doc materialized module tree fast path.
+    const tree = await ctx.db
+      .query("courseModuleTrees")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", identity.subject).eq("courseCanvasId", args.courseCanvasId),
+      )
+      .unique();
+    if (tree !== null) return tree.modules;
+
     const [modules, items] = await Promise.all([
       ctx.db
         .query("modules")
@@ -41,8 +50,30 @@ export const listByCourse = query({
     return modules
       .sort((a, b) => a.position - b.position)
       .map((module) => ({
-        ...module,
-        items: byModule.get(module.canvasId) ?? [],
+        canvasId: module.canvasId,
+        courseCanvasId: module.courseCanvasId,
+        name: module.name,
+        position: module.position,
+        unlockAt: module.unlockAt,
+        state: module.state,
+        prerequisiteModuleCanvasIds: module.prerequisiteModuleCanvasIds,
+        requireSequentialProgress: module.requireSequentialProgress,
+        published: module.published,
+        itemCount: module.itemCount,
+        items: (byModule.get(module.canvasId) ?? []).map((item) => ({
+          canvasId: item.canvasId,
+          moduleCanvasId: item.moduleCanvasId,
+          position: item.position,
+          indent: item.indent,
+          type: item.type,
+          title: item.title,
+          contentCanvasId: item.contentCanvasId,
+          pageUrl: item.pageUrl,
+          externalUrl: item.externalUrl,
+          htmlUrl: item.htmlUrl,
+          published: item.published,
+          completionRequirement: item.completionRequirement,
+        })),
       }));
   },
 });

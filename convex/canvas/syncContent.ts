@@ -272,12 +272,14 @@ async function syncPages(
       batch = [];
     }
   }
-  await ctx.runMutation(internal.storeContent.upsertPages, {
-    userId,
-    courseCanvasId,
-    rows: batch,
-    prune: false,
-  });
+  if (batch.length > 0) {
+    await ctx.runMutation(internal.storeContent.upsertPages, {
+      userId,
+      courseCanvasId,
+      rows: batch,
+      prune: false,
+    });
+  }
   // Only a successful listing is authoritative about removals. It must also
   // retain pages discovered through direct links that the listing omitted.
   if (listed !== null) {
@@ -297,6 +299,23 @@ async function syncPages(
 
 const LINK_ATTR_RE = /(?:href|src|data-api-endpoint)\s*=\s*["']([^"']+)["']/gi;
 
+function parseFileId(path: string, start: number): number {
+  const len = path.length;
+  if (start >= len) return -1;
+  let i = start;
+  let id = 0;
+  while (i < len) {
+    const c = path.charCodeAt(i);
+    if (c < 48 || c > 57) break;
+    id = id * 10 + (c - 48);
+    i++;
+  }
+  if (i === start) return -1;
+  if (i === len) return id;
+  const tail = path.slice(i);
+  return tail === "/download" || tail === "/preview" ? id : -1;
+}
+
 /** Extract only Canvas links in the current course, never external URLs. */
 export function courseContentLinks(
   html: string,
@@ -306,22 +325,87 @@ export function courseContentLinks(
   const pages = new Set<string>();
   const files = new Set<number>();
   const origin = new URL(base).origin;
-  const pageRe = new RegExp(`^/courses/${courseId}/pages/([^/]+)$`);
-  const fileRe = new RegExp(
-    `^(?:/courses/${courseId})?/files/(\\d+)(?:/(?:download|preview))?$`,
-  );
-  for (const match of html.matchAll(LINK_ATTR_RE)) {
-    try {
-      const raw = match[1];
-      const url = new URL(raw.includes("&amp;") ? raw.replace(/&amp;/g, "&") : raw, base);
-      if (url.origin !== origin) continue;
-      const path = url.pathname.startsWith("/api/v1") ? url.pathname.slice(7) : url.pathname;
-      const page = pageRe.exec(path);
-      if (page) pages.add(decodeURIComponent(page[1]));
-      const file = fileRe.exec(path);
-      if (file) files.add(Number(file[1]));
-    } catch {
-      /* Malformed instructor links are not fetch targets. */
+  const originLen = origin.length;
+  const coursePagesPrefix = `/courses/${courseId}/pages/`;
+  const courseFilesPrefix = `/courses/${courseId}/files/`;
+
+  LINK_ATTR_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LINK_ATTR_RE.exec(html)) !== null) {
+    const raw = match[1];
+    if (raw.length === 0) continue;
+    const c0 = raw.charCodeAt(0);
+    if (c0 === 35) continue; // '#'
+
+    let path: string | undefined;
+    if (raw.startsWith(origin)) {
+      const boundary = raw.length === originLen ? 47 : raw.charCodeAt(originLen);
+      if (boundary === 47 || boundary === 63 || boundary === 35) {
+        if (raw.indexOf("/.", originLen) === -1) {
+          if (raw.indexOf("/pages/", originLen) === -1 && raw.indexOf("/files/", originLen) === -1) {
+            continue;
+          }
+          let end = raw.length;
+          const q = raw.indexOf("?", originLen);
+          if (q !== -1 && q < end) end = q;
+          const h = raw.indexOf("#", originLen);
+          if (h !== -1 && h < end) end = h;
+          path = raw.slice(originLen, end);
+        }
+      }
+    } else if (c0 === 47 && (raw.length === 1 || raw.charCodeAt(1) !== 47)) {
+      if (raw.indexOf("/.") === -1) {
+        if (raw.indexOf("/pages/") === -1 && raw.indexOf("/files/") === -1) continue;
+        let end = raw.length;
+        const q = raw.indexOf("?");
+        if (q !== -1 && q < end) end = q;
+        const h = raw.indexOf("#");
+        if (h !== -1 && h < end) end = h;
+        path = raw.slice(0, end);
+      }
+    } else if (
+      raw.startsWith("mailto:") ||
+      raw.startsWith("tel:") ||
+      raw.startsWith("javascript:") ||
+      raw.startsWith("data:")
+    ) {
+      continue;
+    } else if (raw.indexOf("/pages/") === -1 && raw.indexOf("/files/") === -1 && raw.indexOf("/.") === -1) {
+      // Relative or cross-origin URL without pages/files/dot-segments cannot match course pages or files
+      // unless it's a relative slug like `foo` under `/courses/:id/pages/` (handled by URL fallback below).
+      if (raw.includes("://") || raw.startsWith("//")) continue;
+    }
+
+    if (path === undefined) {
+      try {
+        const url = new URL(raw.includes("&amp;") ? raw.replace(/&amp;/g, "&") : raw, base);
+        if (url.origin !== origin) continue;
+        path = url.pathname;
+      } catch {
+        continue;
+      }
+    }
+
+    if (path.startsWith("/api/v1")) path = path.slice(7);
+
+    if (path.startsWith(coursePagesPrefix)) {
+      const slug = path.slice(coursePagesPrefix.length);
+      if (slug.length > 0 && slug.indexOf("/") === -1) {
+        try {
+          pages.add(slug.indexOf("%") === -1 ? slug : decodeURIComponent(slug));
+        } catch {
+          /* malformed percent encoding */
+        }
+      }
+      continue;
+    }
+
+    let fileStart = -1;
+    if (path.startsWith(courseFilesPrefix)) fileStart = courseFilesPrefix.length;
+    else if (path.startsWith("/files/")) fileStart = 7;
+    if (fileStart !== -1) {
+      const fileId = parseFileId(path, fileStart);
+      if (fileId >= 0) files.add(fileId);
     }
   }
   return { pages, files };

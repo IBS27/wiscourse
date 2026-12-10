@@ -132,7 +132,12 @@ function parseTime(word: string): number | null {
  * Ways a course code can be abbreviated: "COMP SCI 537" answers to
  * "compsci537", "cs537" (initials), "comp537" (first word), and "537".
  */
+const codeAliasesCache = new Map<string, string[]>();
+
 function codeAliases(code: string): string[] {
+  const cached = codeAliasesCache.get(code);
+  if (cached !== undefined) return cached;
+  if (codeAliasesCache.size >= 256) codeAliasesCache.clear();
   const words = code.toLowerCase().match(/[a-z]+|\d+[a-z]?/g) ?? [];
   const letters = words.filter((w) => /^[a-z]+$/.test(w));
   const numbers = words.filter((w) => /^\d/.test(w)).join("");
@@ -142,7 +147,9 @@ function codeAliases(code: string): string[] {
     out.add(letters[0] + numbers);
   }
   out.delete("");
-  return [...out];
+  const list = [...out];
+  codeAliasesCache.set(code, list);
+  return list;
 }
 
 export function matchCourse(

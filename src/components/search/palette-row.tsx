@@ -48,16 +48,22 @@ export const PaletteRow = memo(function PaletteRow({
   entry,
   active,
   mobile,
-  context,
+  courseLabel,
+  courseColor,
+  moduleName,
+  now,
   onActivate,
   onHover,
 }: {
   entry: Entry;
   active: boolean;
   mobile: boolean;
-  context: RowContext;
-  onActivate: () => void;
-  onHover: () => void;
+  courseLabel?: string;
+  courseColor: string;
+  moduleName?: string;
+  now: number;
+  onActivate: (entry: Entry) => void;
+  onHover: (id: string) => void;
 }) {
   const Icon =
     entry.type === "action"
@@ -68,12 +74,12 @@ export const PaletteRow = memo(function PaletteRow({
 
   const details =
     entry.type === "result"
-      ? detailsFor(entry.item, context, entry.ago)
+      ? detailsFor(entry.item, { courseLabel, courseColor, moduleName, now }, entry.ago)
       : entry.type === "action" && entry.note !== undefined
         ? [entry.note]
         : [];
   const kbd = entry.type === "result" || entry.type === "action" ? entry.kbd : undefined;
-  const code = entry.type === "result" ? context.courseLabel : undefined;
+  const code = entry.type === "result" ? courseLabel : undefined;
   const showAll = entry.type === "showAll";
 
   const title =
@@ -102,9 +108,9 @@ export const PaletteRow = memo(function PaletteRow({
       // Clicking a row must not pull focus out of the search input: it owns
       // the keymap, and "Show all" leaves the palette open.
       onMouseDown={(e) => e.preventDefault()}
-      onClick={onActivate}
-      onMouseEnter={onHover}
-      style={courseStyle(context.courseColor)}
+      onClick={() => onActivate(entry)}
+      onMouseEnter={() => onHover(entry.id)}
+      style={courseStyle(courseColor)}
       className={cn(
         "flex cursor-pointer items-center gap-3 rounded-lg px-3 text-ink transition-colors duration-75",
         showAll ? "h-8 text-[13px] text-ink-3" : mobile ? "min-h-[52px] py-2" : "h-10",

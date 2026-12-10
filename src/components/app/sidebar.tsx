@@ -108,6 +108,8 @@ function CourseLink({ course: c }: { course: Course }) {
     warm(api.courses.facts, { canvasId: c.canvasId });
     warm(api.modules.listByCourse, { courseCanvasId: c.canvasId });
     warm(api.pages.front, { courseCanvasId: c.canvasId });
+    warm(api.courseInterpretations.get, { courseCanvasId: c.canvasId });
+    warm(api.grades.summary, { courseCanvasId: c.canvasId });
   };
   return (
     <Link

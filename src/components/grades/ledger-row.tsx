@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { memo } from "react";
 import { Link } from "@tanstack/react-router";
-import { latestPosted, letterFor, schemeFor, summarize, type Gradebook } from "../../../convex/lib/grades";
+import { letterFor, schemeFor } from "../../../convex/lib/grades";
+import type { GradeSummaryRow } from "../../../convex/grades";
 import { CoverageBar, GradeNumber, Letter } from "./bits";
 import { CourseTag } from "@/components/app/bits";
 import { dayKeyOf, formatPlannedRelative } from "@/lib/dates";
@@ -37,29 +38,28 @@ export function GradesLedgerHeader() {
   );
 }
 
-export function GradesLedgerRow({
+export const GradesLedgerRow = memo(function GradesLedgerRow({
   course,
   color,
-  book,
+  summary,
   today,
 }: {
   course: Course;
   color: string;
   /** Undefined while `grades.index` is in flight. */
-  book: Gradebook | undefined;
+  summary: GradeSummaryRow | undefined;
   today: string;
 }) {
-  const summary = useMemo(() => (book === undefined ? undefined : summarize(book)), [book]);
-  const latest = useMemo(() => (book === undefined ? undefined : latestPosted(book)), [book]);
+  const latest = summary?.latestPosted;
 
-  const hidden = book?.course.hideFinalGrades === true;
-  const score = book?.course.currentScore;
+  const hidden = summary?.course.hideFinalGrades === true;
+  const score = summary?.course.currentScore;
   // Canvas's letter when it sends one; else an estimate from the grading
   // scale, drawn as an estimate so it never claims to be Canvas's.
   const letter =
-    book?.course.currentGrade ??
-    (book === undefined || score === undefined ? undefined : letterFor(score, schemeFor(book.course)));
-  const estimated = book?.course.currentGrade === undefined && letter !== undefined;
+    summary?.course.currentGrade ??
+    (summary === undefined || score === undefined ? undefined : letterFor(score, schemeFor(summary.course)));
+  const estimated = summary?.course.currentGrade === undefined && letter !== undefined;
 
   const code = shortCode(course);
   const coverage = summary === undefined ? undefined : coverageLabel(summary);
@@ -139,7 +139,7 @@ export function GradesLedgerRow({
       </div>
     </Link>
   );
-}
+});
 
 function Sep() {
   return (
@@ -153,7 +153,7 @@ function Sep() {
  * A finished course reads from `courses.list` alone: `grades.index` carries
  * active courses only, and a final letter is all a past term shows anyway.
  */
-export function GradesPastRow({ course, color }: { course: Course; color: string }) {
+export const GradesPastRow = memo(function GradesPastRow({ course, color }: { course: Course; color: string }) {
   const hidden = course.hideFinalGrades === true;
   const score = hidden ? undefined : (course.finalScore ?? course.currentScore);
   // Canvas's final letter, else one estimated from the course's scale (the
@@ -194,4 +194,4 @@ export function GradesPastRow({ course, color }: { course: Course; color: string
       </span>
     </Link>
   );
-}
+});

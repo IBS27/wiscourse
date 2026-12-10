@@ -173,18 +173,29 @@ function Tasks() {
 }
 
 function GroupedList({ items, view, todayKey, now }: { items: TodoItem[]; view: View; todayKey: string; now: number }) {
+  const { buckets, undated, handled } = useMemo(() => {
+    if (view !== "open") return { buckets: [], undated: [], handled: [] };
+    const dated: TodoItem[] = [];
+    const undatedList: TodoItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.dueAt !== undefined || it.plannedDay !== undefined) dated.push(it);
+      else undatedList.push(it);
+    }
+    const openBuckets = buildAgenda(dated, { todayKey, now }).filter((b) => b.items.length > 0);
+    const placed = new Set<string>();
+    for (const b of openBuckets) {
+      for (const it of b.items) placed.add(it.key);
+    }
+    const handledList = dated
+      .filter((it) => !placed.has(it.key))
+      .sort((a, b) => (b.dueAt ?? 0) - (a.dueAt ?? 0));
+    return { buckets: openBuckets, undated: undatedList, handled: handledList };
+  }, [items, view, todayKey, now]);
+
   if (view !== "open") {
     return <Section title={view === "done" ? "Done" : "Undated"} detail={view === "done" ? "Most recent first" : undefined} items={items} todayKey={todayKey} now={now} />;
   }
-  const dated = items.filter((it) => it.dueAt !== undefined || it.plannedDay !== undefined);
-  const undated = items.filter((it) => it.dueAt === undefined && it.plannedDay === undefined);
-  // Same buckets as Home; whatever Canvas already has (submitted, graded,
-  // settled) folds into one collapsed section at the end.
-  const buckets = buildAgenda(dated, { todayKey, now }).filter((b) => b.items.length > 0);
-  const placed = new Set(buckets.flatMap((b) => b.items.map((it) => it.key)));
-  const handled = dated
-    .filter((it) => !placed.has(it.key))
-    .sort((a, b) => (b.dueAt ?? 0) - (a.dueAt ?? 0));
   return (
     <>
       {buckets.map((b) => (

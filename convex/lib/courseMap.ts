@@ -3,10 +3,11 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
+const textEncoder = new TextEncoder();
 export const INTERPRETER_MODEL = "gpt-6-luna";
 export const INTERPRETER_VERSION = "course-map-v5";
 export const hashContent = (value: unknown): string =>
-  bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))));
+  bytesToHex(sha256(textEncoder.encode(JSON.stringify(value))));
 
 const evidence = v.object({ sourceId: v.string(), quote: v.string() });
 const dates = v.union(
@@ -157,9 +158,23 @@ export interface CourseSnapshot {
   resources: CourseResource[];
 }
 
+const MULTI_WS_RE = /\s{2,}|[\t\r\n]/;
+
 // Quotes are compared ignoring typography the model often straightens.
-const normalize = (text: string) =>
-  text
+function normalize(text: string): string {
+  const len = text.length;
+  let ascii = true;
+  for (let i = 0; i < len; i++) {
+    if (text.charCodeAt(i) >= 0x80) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) {
+    const trimmed = text.trim();
+    return MULTI_WS_RE.test(trimmed) ? trimmed.replace(/\s+/g, " ") : trimmed;
+  }
+  return text
     .normalize("NFKC")
     .replace(/\u00ad/g, "")
     .replace(/[\u2018\u2019\u201b\u2032]/g, "'")
@@ -167,6 +182,7 @@ const normalize = (text: string) =>
     .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/\s+/g, " ")
     .trim();
+}
 function dateInQuote(date: string, quote: string): boolean {
   const [year, month, day] = date.split("-").map(Number);
   if (new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date)
@@ -297,13 +313,20 @@ export function tidyCourseMap(
   const position = (s: CourseMap["sections"][number]) =>
     byId.get(s.resourceIds.find((id) => id.startsWith("module:")) ?? "")
       ?.position;
+  const childrenByParent = new Map<string, CourseResource[]>();
+  for (let i = 0; i < resources.length; i++) {
+    const r = resources[i];
+    if (r.parentId && r.available) {
+      const bucket = childrenByParent.get(r.parentId);
+      if (bucket) bucket.push(r);
+      else childrenByParent.set(r.parentId, [r]);
+    }
+  }
   for (const module of resources) {
     if (module.kind !== "module" || !module.available || covered(module))
       continue;
-    const items = resources.filter(
-      (r) => r.parentId === module.id && r.available,
-    );
-    if (!items.length || items.some(covered)) continue;
+    const items = childrenByParent.get(module.id);
+    if (!items || items.length === 0 || items.some(covered)) continue;
     const at = sections.findIndex(
       (s) => (position(s) ?? -Infinity) > (module.position ?? Infinity),
     );
@@ -351,18 +374,41 @@ export function validateCourseMap(
     if (!resources.get(id)?.available)
       issues.push(`Unknown or unavailable resource: ${id}`);
   };
+  // Memoize normalized source excerpts per sourceId so repeated quotes against
+  // the same 50KB syllabus/page normalize it once instead of 50-150 times.
+  const normalizedExcerpts = new Map<string, string[]>();
+  const getNormalizedExcerpts = (sourceId: string): string[] => {
+    let cached = normalizedExcerpts.get(sourceId);
+    if (cached !== undefined) return cached;
+    const text = evidenceTexts.get(sourceId);
+    if (text === undefined) {
+      cached = [];
+    } else if (typeof text === "string") {
+      cached = [normalize(text)];
+    } else {
+      cached = text.map(normalize);
+    }
+    normalizedExcerpts.set(sourceId, cached);
+    return cached;
+  };
   const checkEvidence = (items: CourseMap["sections"][number]["evidence"]) => {
-    for (const item of items) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
       checkId(item.sourceId);
-      const text = evidenceTexts.get(item.sourceId);
-      const excerpts = typeof text === "string" ? [text] : (text ?? []);
-      if (
-        !item.quote.trim() ||
-        !excerpts.some((excerpt) =>
-          normalize(excerpt).includes(normalize(item.quote)),
-        )
-      )
+      const q = normalize(item.quote);
+      if (!q) {
         issues.push(`Evidence does not match source: ${item.sourceId}`);
+        continue;
+      }
+      const excerpts = getNormalizedExcerpts(item.sourceId);
+      let found = false;
+      for (let j = 0; j < excerpts.length; j++) {
+        if (excerpts[j].includes(q)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) issues.push(`Evidence does not match source: ${item.sourceId}`);
     }
   };
   if (new Set(map.sections.map((s) => s.id)).size !== map.sections.length)

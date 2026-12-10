@@ -2,13 +2,23 @@
 // and return "YYYY-MM-DDTHH:mm" (or a bare "YYYY-MM-DD"), never instants,
 // so the model does no offset arithmetic.
 
-import { formatDayKey, weekdayOfKey, zonedParts, zonedToUtc } from "./zones";
+import {
+  epochDayToDayKey,
+  fastOffset,
+  formatDayKey,
+  TWO_DIGITS,
+  weekdayOfKey,
+  zonedParts,
+  zonedToUtc,
+} from "./zones";
 
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
+const DAY_MS = 86_400_000;
 const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const LOCAL = /^(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})$/;
 const CLOCK = /^(\d{1,2}):(\d{2})$/;
+const describeFormatters = new Map<string, Intl.DateTimeFormat>();
 
 export function isDayKey(value: string): boolean {
   const m = DAY_KEY.exec(value);
@@ -56,18 +66,25 @@ export function parseTime(value: string, timeZone: string): number {
   return parseLocal(value, timeZone);
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 /** "YYYY-MM-DDTHH:mm" on the clock in `timeZone`. */
 export function localIso(ms: number, timeZone: string): string {
+  const offset = fastOffset(ms, timeZone);
+  if (offset !== null) {
+    const localMs = ms + offset;
+    const epochDay = Math.floor(localMs / DAY_MS);
+    const totalMinutes = Math.floor((localMs - epochDay * DAY_MS) / 60_000);
+    const hour = Math.floor(totalMinutes / 60);
+    const minute = totalMinutes - hour * 60;
+    return `${epochDayToDayKey(epochDay)}T${TWO_DIGITS[hour]}:${TWO_DIGITS[minute]}`;
+  }
   const p = zonedParts(ms, timeZone);
-  return `${formatDayKey(p.year, p.month, p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
+  return `${formatDayKey(p.year, p.month, p.day)}T${TWO_DIGITS[p.hour]}:${TWO_DIGITS[p.minute]}`;
 }
 
 export function clock(minute: number): string {
-  return `${pad(Math.floor(minute / 60))}:${pad(minute % 60)}`;
+  const h = Math.floor(minute / 60);
+  const m = minute - h * 60;
+  return `${TWO_DIGITS[h] ?? String(h).padStart(2, "0")}:${TWO_DIGITS[m]}`;
 }
 
 export function weekdayName(dayKey: string): string {
@@ -76,13 +93,18 @@ export function weekdayName(dayKey: string): string {
 
 /** "Wednesday, September 23, 2026, 2:14 PM" for the prompt. */
 export function describeNow(ms: number, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(ms));
+  let fmt = describeFormatters.get(timeZone);
+  if (fmt === undefined) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    describeFormatters.set(timeZone, fmt);
+  }
+  return fmt.format(new Date(ms));
 }

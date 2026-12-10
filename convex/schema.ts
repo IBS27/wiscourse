@@ -451,7 +451,273 @@ const discussionsTable = defineTable({
     .index("by_user_announcement_postedAt", ["userId", "isAnnouncement", "postedAt"])
     .searchIndex("search_content", { searchField: "message", filterFields: ["userId", "courseCanvasId"] });
 
+const pagesTable = defineTable({
+    ...synced, // canvasId = page_id
+    url: v.string(), // slug; the stable key Canvas uses in links
+    title: v.string(),
+    body: v.optional(v.string()),
+    isFrontPage: v.boolean(),
+    contentUnavailable: v.optional(v.boolean()),
+    published: v.boolean(),
+    updatedAt: v.optional(v.number()),
+    htmlUrl: v.string(),
+    lockedForUser: v.optional(v.boolean()),
+  })
+    .index("by_user_canvasId", ["userId", "canvasId"])
+    .index("by_user_course", ["userId", "courseCanvasId"])
+    .index("by_user_course_url", ["userId", "courseCanvasId", "url"])
+    .index("by_user_course_front", ["userId", "courseCanvasId", "isFrontPage"])
+    .searchIndex("search_content", { searchField: "body", filterFields: ["userId", "courseCanvasId"] });
+
+const moduleItemFields = {
+  canvasId: v.number(),
+  moduleCanvasId: v.number(),
+  position: v.number(),
+  indent: v.number(),
+  type: moduleItemType,
+  title: v.string(),
+  contentCanvasId: v.optional(v.number()),
+  pageUrl: v.optional(v.string()),
+  externalUrl: v.optional(v.string()),
+  htmlUrl: v.optional(v.string()),
+  published: v.optional(v.boolean()),
+  completionRequirement: v.optional(completionRequirement),
+};
+
+const moduleNodeValidator = v.object({
+  canvasId: v.number(),
+  courseCanvasId: v.number(),
+  name: v.string(),
+  position: v.number(),
+  unlockAt: v.optional(v.number()),
+  state: v.optional(moduleState),
+  prerequisiteModuleCanvasIds: v.array(v.number()),
+  requireSequentialProgress: v.boolean(),
+  published: v.optional(v.boolean()),
+  itemCount: v.optional(v.number()),
+  items: v.array(v.object(moduleItemFields)),
+});
+
+const gradeRowValidator = v.object({
+  canvasId: v.number(),
+  name: v.string(),
+  pointsPossible: v.optional(v.number()),
+  dueAt: v.optional(v.number()),
+  omitFromFinalGrade: v.optional(v.boolean()),
+  gradingType: v.optional(v.string()),
+  score: v.optional(v.number()),
+  grade: v.optional(v.string()),
+  postedAt: v.optional(v.number()),
+  submittedAt: v.optional(v.number()),
+  late: v.optional(v.boolean()),
+  missing: v.optional(v.boolean()),
+  excused: v.optional(v.boolean()),
+  median: v.optional(v.number()),
+});
+
+const gradeGroupValidator = v.object({
+  canvasId: v.number(),
+  name: v.string(),
+  position: v.number(),
+  groupWeight: v.optional(v.number()),
+  dropLowest: v.optional(v.number()),
+  dropHighest: v.optional(v.number()),
+  neverDrop: v.optional(v.array(v.number())),
+  assignments: v.array(gradeRowValidator),
+});
+
+const gradeCourseValidator = v.object({
+  currentScore: v.optional(v.number()),
+  currentGrade: v.optional(v.string()),
+  finalScore: v.optional(v.number()),
+  finalGrade: v.optional(v.string()),
+  hideFinalGrades: v.optional(v.boolean()),
+  applyAssignmentGroupWeights: v.optional(v.boolean()),
+  gradingScheme: v.optional(v.array(gradingSchemeEntry)),
+  gradeCutoffs: v.optional(v.array(gradingSchemeEntry)),
+});
+
+const inboxSnapshotItemValidator = v.union(
+  v.object({
+    kind: v.literal("announcement"),
+    canvasId: v.number(),
+    at: v.number(),
+    title: v.string(),
+    subtitle: v.optional(v.string()),
+    htmlUrl: v.string(),
+  }),
+  v.object({
+    kind: v.literal("grade"),
+    canvasId: v.number(),
+    at: v.number(),
+    title: v.string(),
+    score: v.optional(v.number()),
+    grade: v.optional(v.string()),
+    pointsPossible: v.optional(v.number()),
+    htmlUrl: v.string(),
+  }),
+  v.object({
+    kind: v.literal("newAssignment"),
+    canvasId: v.number(),
+    at: v.number(),
+    title: v.string(),
+    pointsPossible: v.optional(v.number()),
+    htmlUrl: v.string(),
+  }),
+  v.object({
+    kind: v.literal("change"),
+    canvasId: v.number(),
+    at: v.number(),
+    title: v.string(),
+    htmlUrl: v.string(),
+    field: v.union(v.literal("dueAt"), v.literal("pointsPossible")),
+    before: v.optional(v.number()),
+    after: v.optional(v.number()),
+  }),
+);
+
+const todoSnapshotItemValidator = v.object({
+  kind: todoCanvasKind,
+  canvasId: v.number(),
+  title: v.string(),
+  dueAt: v.optional(v.number()),
+  pointsPossible: v.optional(v.number()),
+  htmlUrl: v.string(),
+  quizCanvasId: v.optional(v.number()),
+  discussionCanvasId: v.optional(v.number()),
+  submission: v.union(
+    v.literal("none"),
+    v.literal("unsubmitted"),
+    v.literal("submitted"),
+    v.literal("graded"),
+    v.literal("missing"),
+    v.literal("late"),
+  ),
+  submittedAt: v.optional(v.number()),
+  score: v.optional(v.number()),
+});
+
 export default defineSchema({
+  // Per-course compact sync manifests: sharded array chunks (1 doc for <2000 rows)
+  // storing split content hashes so unchanged replays skip scanning full documents
+  // without ever hitting Convex's 1024-key object limit.
+  syncManifests: defineTable({
+    userId: v.string(),
+    table: v.string(),
+    courseCanvasId: v.number(),
+    chunk: v.number(),
+    entries: v.array(v.object({ id: v.number(), hash: v.string() })),
+  }).index("by_user_table_course", ["userId", "table", "courseCanvasId"]),
+
+  // Compact page metadata without HTML body (for pages.listByCourse & staff checks).
+  pageSummaries: defineTable({
+    ...omit(pagesTable.validator.fields, ["body", "syncedAt"]),
+    sourceId: v.id("pages"),
+    sourceCreatedAt: v.number(),
+  })
+    .index("by_user_canvasId", ["userId", "canvasId"])
+    .index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // Pre-assembled 1-doc module tree per course (for modules.listByCourse).
+  courseModuleTrees: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    modules: v.array(moduleNodeValidator),
+  }).index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // Pre-computed per-course grade summary (1 tiny doc per course for grades.index & courses.hub).
+  courseGradeSummaries: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    active: v.boolean(),
+    course: gradeCourseValidator,
+    weighted: v.boolean(),
+    usesWeights: v.boolean(),
+    weightedGroupCount: v.number(),
+    coverage: v.number(),
+    pointsSettled: v.number(),
+    pointsTotal: v.number(),
+    pointsRemaining: v.number(),
+    gradedCount: v.number(),
+    assignmentCount: v.number(),
+    heaviestGroup: v.optional(v.object({ name: v.string(), weight: v.number() })),
+    groupWeights: v.array(
+      v.object({
+        canvasId: v.number(),
+        name: v.string(),
+        groupWeight: v.optional(v.number()),
+      }),
+    ),
+    latestPosted: v.optional(
+      v.object({
+        canvasId: v.number(),
+        name: v.string(),
+        score: v.number(),
+        pointsPossible: v.optional(v.number()),
+        postedAt: v.number(),
+      }),
+    ),
+  })
+    .index("by_user_active", ["userId", "active"])
+    .index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // Pre-assembled 1-doc gradebook per course (for grades.course).
+  courseGradebooks: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    book: v.object({
+      course: gradeCourseValidator,
+      groups: v.array(gradeGroupValidator),
+    }),
+  }).index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // Compact per-course recent-files metadata (for courses.hub & files.fresh*)
+  // plus per-course completeness marker for pageSummaries.
+  courseHubMeta: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    active: v.boolean(),
+    pageSummariesReady: v.optional(v.boolean()),
+    recentFiles: v.array(
+      v.object({
+        canvasId: v.number(),
+        folderCanvasId: v.optional(v.number()),
+        at: v.number(),
+      }),
+    ),
+  })
+    .index("by_user_active", ["userId", "active"])
+    .index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // Pre-projected per-course inbox items (1 doc per active course).
+  courseInboxSnapshots: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    active: v.boolean(),
+    items: v.array(inboxSnapshotItemValidator),
+  })
+    .index("by_user_active", ["userId", "active"])
+    .index("by_user_course", ["userId", "courseCanvasId"]),
+
+  // 1-doc seen map for inbox kinds only (avoids scanning moduleItem/file seen rows).
+  // Stored as pruned arrays so it never hits Convex's 1024-key object limit.
+  inboxSeenState: defineTable({
+    userId: v.string(),
+    discussion: v.array(v.object({ id: v.number(), seenAt: v.number() })),
+    assignment: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+    grade: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+    assignmentChange: v.array(v.object({ id: v.number(), seenAt: v.number(), seenVersion: v.optional(v.string()) })),
+  }).index("by_user", ["userId"]),
+
+  // Pre-projected deduped Canvas todos per course (1 doc per active course).
+  courseTodoSnapshots: defineTable({
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    active: v.boolean(),
+    items: v.array(todoSnapshotItemValidator),
+  })
+    .index("by_user_active", ["userId", "active"])
+    .index("by_user_course", ["userId", "courseCanvasId"]),
   // Compatible list projections. Original tables remain the source of truth
   // and the detail read path throughout rollout and rollback.
   courseSummaries: defineTable({
@@ -643,23 +909,7 @@ export default defineSchema({
     .index("by_user_course", ["userId", "courseCanvasId"])
     .index("by_user_module", ["userId", "moduleCanvasId"]),
 
-  pages: defineTable({
-    ...synced, // canvasId = page_id
-    url: v.string(), // slug; the stable key Canvas uses in links
-    title: v.string(),
-    body: v.optional(v.string()),
-    isFrontPage: v.boolean(),
-    contentUnavailable: v.optional(v.boolean()),
-    published: v.boolean(),
-    updatedAt: v.optional(v.number()),
-    htmlUrl: v.string(),
-    lockedForUser: v.optional(v.boolean()),
-  })
-    .index("by_user_canvasId", ["userId", "canvasId"])
-    .index("by_user_course", ["userId", "courseCanvasId"])
-    .index("by_user_course_url", ["userId", "courseCanvasId", "url"])
-    .index("by_user_course_front", ["userId", "courseCanvasId", "isFrontPage"])
-    .searchIndex("search_content", { searchField: "body", filterFields: ["userId", "courseCanvasId"] }),
+  pages: pagesTable,
 
   folders: defineTable({
     ...synced,
@@ -770,6 +1020,7 @@ export default defineSchema({
     ),
     icsLastFetchedAt: v.optional(v.number()),
     icsLastFetchedBy: v.optional(v.string()),
+    icsRevision: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_icsSecret", ["icsSecret"]),
@@ -799,6 +1050,8 @@ export default defineSchema({
     doneBySubmission: v.optional(v.boolean()),
   })
     .index("by_user", ["userId"])
+    .index("by_user_source", ["userId", "source"])
+    .index("by_user_course", ["userId", "courseCanvasId"])
     .index("by_user_canvas", ["userId", "canvasKind", "canvasId"]),
 
   // Local-only course presentation: colour, nickname, order, hidden.
@@ -941,5 +1194,6 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_kind", ["userId", "kind"])
     .index("by_user_kind_canvasId", ["userId", "kind", "canvasId"])
-    .index("by_user_seenAt", ["userId", "seenAt"]),
+    .index("by_user_seenAt", ["userId", "seenAt"])
+    .index("by_user_kind_seenAt", ["userId", "kind", "seenAt"]),
 });

@@ -4,7 +4,7 @@ import schema from "./schema";
 import type { Doc } from "./_generated/dataModel";
 
 /** A page row minus its HTML body — what a list of pages needs. */
-type PageSummary = Omit<Doc<"pages">, "body">;
+type PageSummary = Omit<Doc<"pages">, "body" | "syncedAt"> & { syncedAt?: number };
 
 function summarize(page: Doc<"pages">): PageSummary {
   return {
@@ -25,14 +25,53 @@ function summarize(page: Doc<"pages">): PageSummary {
 }
 
 /**
- * Page index for a course. Bodies are stripped: a course can hold dozens
- * of pages of HTML and the list only needs titles. Use `get` for one page.
+ * Page index for a course. Reads compact `pageSummaries` (no HTML bodies)
+ * only once `courseHubMeta.pageSummariesReady` confirms the course's page
+ * summaries are complete; otherwise falls back to `pages`.
  */
 export const listByCourse = query({
   args: { courseCanvasId: v.number() },
   handler: async (ctx, args): Promise<PageSummary[]> => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
+    const hubMeta = await ctx.db
+      .query("courseHubMeta")
+      .withIndex("by_user_course", (q) =>
+        q
+          .eq("userId", identity.subject)
+          .eq("courseCanvasId", args.courseCanvasId),
+      )
+      .unique();
+    if (hubMeta?.pageSummariesReady === true) {
+      const summaries = await ctx.db
+        .query("pageSummaries")
+        .withIndex("by_user_course", (q) =>
+          q
+            .eq("userId", identity.subject)
+            .eq("courseCanvasId", args.courseCanvasId),
+        )
+        .collect();
+      return summaries
+        .sort((a, b) => {
+          if (a.isFrontPage !== b.isFrontPage) return a.isFrontPage ? -1 : 1;
+          return a.title.localeCompare(b.title);
+        })
+        .map((row) => ({
+          _id: row.sourceId,
+          _creationTime: row.sourceCreatedAt,
+          userId: row.userId,
+          courseCanvasId: row.courseCanvasId,
+          canvasId: row.canvasId,
+          url: row.url,
+          title: row.title,
+          isFrontPage: row.isFrontPage,
+          contentUnavailable: row.contentUnavailable,
+          published: row.published,
+          updatedAt: row.updatedAt,
+          htmlUrl: row.htmlUrl,
+          lockedForUser: row.lockedForUser,
+        }));
+    }
     const pages = await ctx.db
       .query("pages")
       .withIndex("by_user_course", (q) =>

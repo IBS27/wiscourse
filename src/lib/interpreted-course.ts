@@ -1,5 +1,6 @@
 import type { CourseMap } from "../../convex/lib/courseMap";
 import type { Doc } from "../../convex/_generated/dataModel";
+import { formatDay as formatDayTable } from "@/lib/dates";
 import {
   itemTarget,
   type ModuleWithItems,
@@ -21,13 +22,16 @@ export function addsStructure(
   map: CourseMap,
   resources: MapResource[],
 ): boolean {
+  // Fast short-circuit before building resource title Map.
+  for (let i = 0; i < map.sections.length; i++) {
+    if (map.sections[i].entries?.length) return true;
+  }
   const titles = new Map(resources.map((r) => [r.id, normalizeTitle(r.title)]));
   return map.sections.some(
     (s) =>
-      !!s.entries?.length ||
       !s.resourceIds.some(
         (id) =>
-          /^(page|course):/.test(id) &&
+          (id.startsWith("page:") || id.startsWith("course:")) &&
           titles.get(id) === normalizeTitle(s.title),
       ),
   );
@@ -113,31 +117,27 @@ export function sectionResources(
 }
 /** The current dated section, else the next upcoming one, else the instructor's main group. */
 export function defaultSection(map: CourseMap, today: string): string {
-  const dated = map.sections.filter((s) => s.teachingDates);
+  let nextUpcoming: CourseMap["sections"][number] | undefined;
+  for (let i = 0; i < map.sections.length; i++) {
+    const s = map.sections[i];
+    const td = s.teachingDates;
+    if (!td) continue;
+    if (td.start <= today && td.end >= today) return s.id;
+    if (td.start > today && (!nextUpcoming || td.start < nextUpcoming.teachingDates!.start)) {
+      nextUpcoming = s;
+    }
+  }
+  if (nextUpcoming) return nextUpcoming.id;
   return (
-    dated.find(
-      (s) => s.teachingDates!.start <= today && s.teachingDates!.end >= today,
-    ) ??
-    dated
-      .filter((s) => s.teachingDates!.start > today)
-      .sort((a, b) =>
-        a.teachingDates!.start.localeCompare(b.teachingDates!.start),
-      )[0] ??
     map.sections.find((s) => /^chapter\s+\d/i.test(s.title)) ??
     map.sections.find((s) => /^lectures?$/i.test(s.title)) ??
     map.sections[0]
   ).id;
 }
 
-const dayFormat = new Intl.DateTimeFormat("en-US", {
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
 /** "Tue, Sep 22" for a YYYY-MM-DD key, independent of the viewer's zone. */
 export function formatDay(key: string): string {
-  return dayFormat.format(new Date(`${key}T00:00:00Z`));
+  return formatDayTable(key);
 }
 
 /** Extract an existing instructor section, never generate or rewrite its content. */

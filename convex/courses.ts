@@ -7,6 +7,7 @@ import { requireUserId } from "./lib/auth";
 import { parseSyllabusFacts } from "./lib/syllabusFacts";
 import { getSeenByIds } from "./seenState";
 import { DAY_MS } from "./lib/time";
+import { bumpIcsRevision } from "./lib/projections";
 
 const FRESH_FILE_WINDOW_MS = 14 * DAY_MS;
 
@@ -140,9 +141,6 @@ export const hub = query({
       ),
       currentScore: v.optional(v.number()),
       currentGrade: v.optional(v.string()),
-      // Tab badges: any unseen item in an unlocked module; files added in
-      // the last two weeks and never opened here.
-      unreadModules: v.boolean(),
       newFiles: v.number(),
     }),
     v.null(),
@@ -151,9 +149,45 @@ export const hub = query({
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return null;
     const userId = identity.subject;
-    const compact = await compactListsEnabled(ctx);
     const since = Date.now() - FRESH_FILE_WINDOW_MS;
-    const [course, assignments, groups, modules, items, recentFiles, undatedFiles] = await Promise.all([
+
+    // 2-doc materialized fast path (courseGradeSummaries + courseHubMeta).
+    const [gradeSummary, hubMeta] = await Promise.all([
+      ctx.db
+        .query("courseGradeSummaries")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", userId).eq("courseCanvasId", args.canvasId),
+        )
+        .unique(),
+      ctx.db
+        .query("courseHubMeta")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", userId).eq("courseCanvasId", args.canvasId),
+        )
+        .unique(),
+    ]);
+
+    if (gradeSummary !== null && hubMeta !== null) {
+      const candidateFileIds = hubMeta.recentFiles
+        .filter((f) => f.at >= since)
+        .map((f) => f.canvasId);
+      const seenFiles = await getSeenByIds(ctx, userId, "file", candidateFileIds);
+      let newFiles = 0;
+      for (const canvasId of candidateFileIds) {
+        if (!seenFiles.has(canvasId)) newFiles++;
+      }
+      return {
+        newFiles,
+        gradedCount: gradeSummary.gradedCount,
+        assignmentCount: gradeSummary.assignmentCount,
+        heaviestGroup: gradeSummary.heaviestGroup,
+        currentScore: gradeSummary.course.currentScore,
+        currentGrade: gradeSummary.course.currentGrade,
+      };
+    }
+
+    const compact = await compactListsEnabled(ctx);
+    const [course, assignments, groups, recentFiles, undatedFiles] = await Promise.all([
       ctx.db
         .query(compact ? "courseSummaries" : "courses")
         .withIndex("by_user_canvasId", (q) =>
@@ -173,18 +207,6 @@ export const hub = query({
         )
         .collect(),
       ctx.db
-        .query("modules")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", args.canvasId),
-        )
-        .collect(),
-      ctx.db
-        .query("moduleItems")
-        .withIndex("by_user_course", (q) =>
-          q.eq("userId", userId).eq("courseCanvasId", args.canvasId),
-        )
-        .collect(),
-      ctx.db
         .query("files")
         .withIndex("by_user_course_updatedAt", (q) =>
           q.eq("userId", userId).eq("courseCanvasId", args.canvasId).gte("updatedAt", since),
@@ -198,7 +220,6 @@ export const hub = query({
         .collect(),
     ]);
     if (course === null) return null;
-    // Group weights only mean anything when the instructor turned them on.
     const weightedGroups = course.applyAssignmentGroupWeights
       ? groups.filter(
           (group): group is typeof group & { groupWeight: number } =>
@@ -210,19 +231,6 @@ export const hub = query({
     )[0];
     const hideTotals = course.hideFinalGrades === true;
 
-    const unlocked = new Set(
-      modules.filter((m) => m.state !== "locked").map((m) => m.canvasId),
-    );
-    const candidateItemIds: number[] = [];
-    for (const item of items) {
-      if (
-        item.type !== "SubHeader" &&
-        unlocked.has(item.moduleCanvasId) &&
-        item.completionRequirement?.completed !== true
-      ) {
-        candidateItemIds.push(item.canvasId);
-      }
-    }
     const candidateFileIds: number[] = [];
     for (const file of recentFiles) {
       if (file.hidden !== true) candidateFileIds.push(file.canvasId);
@@ -233,49 +241,13 @@ export const hub = query({
       }
     }
 
-    // Point-lookup seen state only for this course's candidate files and
-    // unlocked items (probing the latest unlocked item first to short-circuit
-    // in 1 lookup when unread), avoiding unbounded lifetime seenState scans.
-    const checkUnreadModules = async (): Promise<boolean> => {
-      if (candidateItemIds.length === 0) return false;
-      const last = candidateItemIds[candidateItemIds.length - 1];
-      const probe = await ctx.db
-        .query("seenState")
-        .withIndex("by_user_kind_canvasId", (q) =>
-          q.eq("userId", userId).eq("kind", "moduleItem").eq("canvasId", last),
-        )
-        .unique();
-      if (probe === null) return true;
-      const BATCH = 16;
-      for (let i = candidateItemIds.length - 2; i >= 0; i -= BATCH) {
-        const start = Math.max(0, i - BATCH + 1);
-        const chunk = candidateItemIds.slice(start, i + 1);
-        const rows = await Promise.all(
-          chunk.map((canvasId) =>
-            ctx.db
-              .query("seenState")
-              .withIndex("by_user_kind_canvasId", (q) =>
-                q.eq("userId", userId).eq("kind", "moduleItem").eq("canvasId", canvasId),
-              )
-              .unique(),
-          ),
-        );
-        if (rows.some((r) => r === null)) return true;
-      }
-      return false;
-    };
-
-    const [unreadModules, seenFiles] = await Promise.all([
-      checkUnreadModules(),
-      getSeenByIds(ctx, userId, "file", candidateFileIds),
-    ]);
+    const seenFiles = await getSeenByIds(ctx, userId, "file", candidateFileIds);
     let newFiles = 0;
     for (const canvasId of candidateFileIds) {
       if (!seenFiles.has(canvasId)) newFiles++;
     }
 
     return {
-      unreadModules,
       newFiles,
       gradedCount: assignments.filter(
         (assignment) => assignment.submission?.postedAt !== undefined,
@@ -318,6 +290,9 @@ export async function patchCoursePrefs(
     .unique();
   if (existing) await ctx.db.patch(existing._id, patch);
   else await ctx.db.insert("coursePrefs", { userId, courseCanvasId, ...patch });
+  if (rest.hidden !== undefined || rest.nickname !== undefined) {
+    await bumpIcsRevision(ctx, userId);
+  }
 }
 
 export const setPrefs = mutation({

@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { Link, useLocation } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, ArrowUpRight, ExternalLink, Search } from "lucide-react";
-import { useQuery } from "@/lib/convex-query";
+import { useQuery, useWarmQuery } from "@/lib/convex-query";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import { COURSE_CONTENT } from "./content-width";
@@ -209,11 +209,30 @@ function Tab({
   exact?: boolean;
   badge?: ReactNode;
 }) {
+  const warm = useWarmQuery();
+  const warmTab = () => {
+    const courseCanvasId = Number(courseId);
+    if (!Number.isFinite(courseCanvasId)) return;
+    if (to === "/courses/$courseId/modules") {
+      warm(api.modules.listByCourse, { courseCanvasId });
+    } else if (to === "/courses/$courseId/files") {
+      warm(api.files.tree, { courseCanvasId });
+    } else if (to === "/courses/$courseId/announcements") {
+      warm(api.discussions.announcements, { courseCanvasId });
+    } else if (to === "/courses/$courseId/syllabus") {
+      warm(api.courses.get, { canvasId: courseCanvasId });
+      warm(api.grades.summary, { courseCanvasId });
+    } else if (to === "/courses/$courseId/grades") {
+      warm(api.grades.course, { courseCanvasId });
+    }
+  };
   return (
     <Link
       to={to}
       params={{ courseId }}
       activeOptions={{ exact, includeSearch: false, includeHash: false }}
+      onMouseEnter={warmTab}
+      onFocus={warmTab}
       className="group -mb-px flex shrink-0 items-center gap-[6px] border-b-2 border-transparent pt-2 pb-[10px] text-[13px] font-medium text-ink-3 transition-colors outline-none hover:border-line-2 hover:text-ink focus-visible:text-ink"
       activeProps={{ className: "border-ink! text-ink!" }}
     >

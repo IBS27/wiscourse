@@ -48,11 +48,13 @@ export function fold(s: string): string {
   return stripped.length === base.length ? stripped : base;
 }
 
-const WORD_BREAK_CHARS = new Set([
-  " ", "\t", "\n", "\r", "-", "_", "/", ".", ":", ",", "·", "—", "–", "(", "[", "{",
-]);
-function isWordBreak(ch: string): boolean {
-  return WORD_BREAK_CHARS.has(ch);
+const WORD_BREAK_LUT = new Uint8Array(128);
+for (const ch of [" ", "\t", "\n", "\r", "-", "_", "/", ".", ":", ",", "(", "[", "{"]) {
+  WORD_BREAK_LUT[ch.charCodeAt(0)] = 1;
+}
+function isWordBreakCode(code: number): boolean {
+  if (code < 128) return WORD_BREAK_LUT[code] === 1;
+  return code === 0x00b7 || code === 0x2013 || code === 0x2014;
 }
 
 // Tiers are far enough apart that the per-match adjustments below can never
@@ -63,66 +65,80 @@ const WORD = 3000;
 const SUBSTRING = 2000;
 const FUZZY = 1000;
 
-/** One whitespace-free needle against one haystack; both already folded. */
-function matchTerm(term: string, text: string): Match | null {
+const SUBSEQ_POS = new Int32Array(256);
+
+/** Contiguous match only (exact, prefix, word-boundary, or substring). */
+function matchContiguous(term: string, text: string): Match | null {
   const termLen = term.length;
   if (termLen === 0) return { score: 0, ranges: [] };
-  if (text === term) return { score: EXACT, ranges: [range(0, text.length)] };
-  if (text.startsWith(term)) return { score: PREFIX, ranges: [range(0, termLen)] };
+  if (text.length === termLen && text === term) return { score: EXACT, ranges: [{ start: 0, end: termLen }] };
+  if (text.startsWith(term)) return { score: PREFIX, ranges: [{ start: 0, end: termLen }] };
 
-  // Find the first occurrence; if it doesn't occur at all, jump straight to subsequence.
   let at = text.indexOf(term);
-  if (at >= 0) {
-    const firstAt = at;
-    while (at >= 0) {
-      if (at > 0 && isWordBreak(text[at - 1])) {
-        return { score: WORD - Math.min(at, 100), ranges: [range(at, at + termLen)] };
-      }
-      at = text.indexOf(term, at + 1);
+  if (at < 0) return null;
+  const firstAt = at;
+  while (at >= 0) {
+    if (at > 0 && isWordBreakCode(text.charCodeAt(at - 1))) {
+      return { score: WORD - (at < 100 ? at : 100), ranges: [{ start: at, end: at + termLen }] };
     }
-    return { score: SUBSTRING - Math.min(firstAt, 100), ranges: [range(firstAt, firstAt + termLen)] };
+    at = text.indexOf(term, at + 1);
   }
-
-  return subsequence(term, text);
+  return { score: SUBSTRING - (firstAt < 100 ? firstAt : 100), ranges: [{ start: firstAt, end: firstAt + termLen }] };
 }
 
-/** Characters in order but not adjacent: "mwsv" → "Multithreaded Web Server". */
+/** Characters in order but not adjacent: "mwsv" → "Multithreaded Web Server". Zero-alloc on misses. */
 function subsequence(term: string, text: string): Match | null {
   const termLen = term.length;
+  if (termLen === 0) return { score: 0, ranges: [] };
+  const buf = termLen <= SUBSEQ_POS.length ? SUBSEQ_POS : new Int32Array(termLen);
   let cursor = 0;
-  let first = -1;
-  let last = -1;
-  const ranges: MatchRange[] = [];
   for (let i = 0; i < termLen; i++) {
     const at = text.indexOf(term[i], cursor);
     if (at < 0) return null;
-    if (first < 0) first = at;
-    last = at;
-    const prev = ranges[ranges.length - 1];
-    if (prev !== undefined && prev.end === at) prev.end = at + 1;
-    else ranges.push({ start: at, end: at + 1 });
+    buf[i] = at;
     cursor = at + 1;
   }
+  const first = buf[0];
+  const last = buf[termLen - 1];
+  const ranges: MatchRange[] = [];
+  let runStart = first;
+  let runEnd = first + 1;
+  for (let i = 1; i < termLen; i++) {
+    const at = buf[i];
+    if (at === runEnd) {
+      runEnd = at + 1;
+    } else {
+      ranges.push({ start: runStart, end: runEnd });
+      runStart = at;
+      runEnd = at + 1;
+    }
+  }
+  ranges.push({ start: runStart, end: runEnd });
   const span = last - first + 1;
-  // Tight, early runs beat characters scattered across a long title.
   const compact = Math.round((100 * termLen) / span);
   return {
-    score: FUZZY + compact - Math.min(first, 100),
+    score: FUZZY + compact - (first < 100 ? first : 100),
     ranges,
   };
 }
 
-function range(start: number, end: number): MatchRange {
-  return { start, end };
+/** One whitespace-free needle against one haystack; both already folded. */
+function matchTerm(term: string, text: string): Match | null {
+  return matchContiguous(term, text) ?? subsequence(term, text);
 }
 
 function mergeRanges(ranges: MatchRange[]): MatchRange[] {
-  const sorted = [...ranges].sort((a, b) => a.start - b.start);
-  const out: MatchRange[] = [];
-  for (const r of sorted) {
+  if (ranges.length <= 1) return ranges;
+  ranges.sort((a, b) => a.start - b.start);
+  const out: MatchRange[] = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const r = ranges[i];
     const last = out[out.length - 1];
-    if (last !== undefined && r.start <= last.end) last.end = Math.max(last.end, r.end);
-    else out.push({ ...r });
+    if (r.start <= last.end) {
+      if (r.end > last.end) last.end = r.end;
+    } else {
+      out.push(r);
+    }
   }
   return out;
 }
@@ -131,22 +147,30 @@ function mergeRanges(ranges: MatchRange[]): MatchRange[] {
 function matchFolded(query: string, text: string, preSplitTerms?: string[]): Match | null {
   if (query.length === 0) return { score: 0, ranges: [] };
 
-  const whole = matchTerm(query, text);
-  if (whole !== null && whole.score >= SUBSTRING) return whole;
-
   const terms = preSplitTerms ?? query.split(/\s+/).filter((t) => t.length > 0);
-  if (terms.length < 2) return whole;
+  const contig = matchContiguous(query, text);
+  if (terms.length < 2) return contig ?? subsequence(query, text);
+  if (contig !== null && contig.score >= PREFIX) return contig;
 
   let score = Infinity;
   const ranges: MatchRange[] = [];
   for (let i = 0; i < terms.length; i++) {
     const m = matchTerm(terms[i], text);
-    if (m === null) return null;
+    if (m === null) return contig;
     if (m.score < score) score = m.score;
     for (let j = 0; j < m.ranges.length; j++) ranges.push(m.ranges[j]);
   }
   const combined: Match = { score, ranges: mergeRanges(ranges) };
-  return whole !== null && whole.score > combined.score ? whole : combined;
+  if (contig !== null) {
+    return contig.score >= combined.score ? contig : combined;
+  }
+  // Whole-query fuzzy score is at most FUZZY + 100 = 1100, so it can only beat
+  // `combined` if at least one term also fell back to FUZZY (< SUBSTRING).
+  if (score < SUBSTRING) {
+    const whole = subsequence(query, text);
+    if (whole !== null && whole.score > combined.score) return whole;
+  }
+  return combined;
 }
 
 /** Highlight ranges for `query` in a display string other than the indexed title. */
@@ -159,9 +183,12 @@ export function keyOf(kind: SearchKind, id: string | number): string {
 }
 
 const searchItemCache = new WeakMap<SearchRecord, SearchItem>();
+const searchArrayCache = new WeakMap<SearchIndex, SearchItem[]>();
 
 /** Add the fields used for client-side ranking to the paginated summaries. */
 export function buildSearchItems(index: SearchIndex): SearchItem[] {
+  const cachedArr = searchArrayCache.get(index);
+  if (cachedArr !== undefined) return cachedArr;
   const out = new Array<SearchItem>(index.length);
   for (let i = 0; i < index.length; i++) {
     const row = index[i];
@@ -177,7 +204,66 @@ export function buildSearchItems(index: SearchIndex): SearchItem[] {
     }
     out[i] = item;
   }
+  searchArrayCache.set(index, out);
   return out;
+}
+
+interface CompiledSearchIndex {
+  len: number;
+  folded: string[];
+  alphaMasks: Uint32Array;
+  digitMasks: Uint32Array;
+  titleRank: Int32Array;
+  postings: number[][]; // 0..25 = 'a'..'z', 26..35 = '0'..'9'
+}
+
+const compiledIndexCache = new WeakMap<SearchItem[], CompiledSearchIndex>();
+
+function getCompiledIndex(items: SearchItem[]): CompiledSearchIndex {
+  const existing = compiledIndexCache.get(items);
+  if (existing !== undefined && existing.len === items.length) return existing;
+
+  const len = items.length;
+  const folded = new Array<string>(len);
+  const alphaMasks = new Uint32Array(len);
+  const digitMasks = new Uint32Array(len);
+  const postings: number[][] = Array.from({ length: 36 }, () => []);
+  const order = new Array<number>(len);
+
+  for (let i = 0; i < len; i++) {
+    order[i] = i;
+    const text = items[i].folded;
+    folded[i] = text;
+    let am = 0;
+    let dm = 0;
+    for (let j = 0; j < text.length; j++) {
+      const c = text.charCodeAt(j);
+      if (c >= 97 && c <= 122) {
+        const bit = 1 << (c - 97);
+        if ((am & bit) === 0) {
+          am |= bit;
+          postings[c - 97].push(i);
+        }
+      } else if (c >= 48 && c <= 57) {
+        const bit = 1 << (c - 48);
+        if ((dm & bit) === 0) {
+          dm |= bit;
+          postings[26 + (c - 48)].push(i);
+        }
+      }
+    }
+    alphaMasks[i] = am;
+    digitMasks[i] = dm;
+  }
+
+  // Precompute dense integer title order so sorting tie-breaks with 1 subtraction.
+  order.sort((a, b) => compareTitles(items[a], items[b]));
+  const titleRank = new Int32Array(len);
+  for (let r = 0; r < len; r++) titleRank[order[r]] = r;
+
+  const compiled: CompiledSearchIndex = { len, folded, alphaMasks, digitMasks, titleRank, postings };
+  compiledIndexCache.set(items, compiled);
+  return compiled;
 }
 
 /**
@@ -200,30 +286,104 @@ function compareTitles(a: SearchItem, b: SearchItem): number {
 /** Rank, drop the misses, order by score then recency. Empty query keeps everything. */
 export function rankItems(items: SearchItem[], query: string, now: number): SearchHit[] {
   const q = fold(query.trim());
+  const idx = getCompiledIndex(items);
+  const titleRank = idx.titleRank;
+
   if (q.length === 0) {
-    const decorated = items.map((item) => ({ item, recency: recencyOf(item, now) }));
-    decorated.sort((a, b) => b.recency - a.recency || compareTitles(a.item, b.item));
-    return decorated.map(({ item }) => ({ item, score: 0, ranges: [] }));
+    const n = items.length;
+    const indices = new Array<number>(n);
+    const recencies = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      indices[i] = i;
+      recencies[i] = recencyOf(items[i], now);
+    }
+    indices.sort((a, b) => recencies[b] - recencies[a] || titleRank[a] - titleRank[b]);
+    const out = new Array<SearchHit>(n);
+    for (let i = 0; i < n; i++) out[i] = { item: items[indices[i]], score: 0, ranges: [] };
+    return out;
   }
 
-  const terms = q.includes(" ") ? q.split(/\s+/).filter((t) => t.length > 0) : [q];
-  const decorated: Array<{ hit: SearchHit; recency: number }> = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const m = matchFolded(q, item.folded, terms);
-    if (m === null) continue;
-    decorated.push({
-      hit: { item, score: m.score, ranges: m.ranges },
-      recency: recencyOf(item, now),
-    });
+  let qAlpha = 0;
+  let qDigit = 0;
+  let bestBucket = -1;
+  let bestBucketLen = Infinity;
+
+  for (let i = 0; i < q.length; i++) {
+    const c = q.charCodeAt(i);
+    if (c >= 97 && c <= 122) {
+      const b = c - 97;
+      const bit = 1 << b;
+      if ((qAlpha & bit) === 0) {
+        qAlpha |= bit;
+        const bl = idx.postings[b].length;
+        if (bl < bestBucketLen) {
+          bestBucketLen = bl;
+          bestBucket = b;
+        }
+      }
+    } else if (c >= 48 && c <= 57) {
+      const b = 26 + (c - 48);
+      const bit = 1 << (c - 48);
+      if ((qDigit & bit) === 0) {
+        qDigit |= bit;
+        const bl = idx.postings[b].length;
+        if (bl < bestBucketLen) {
+          bestBucketLen = bl;
+          bestBucket = b;
+        }
+      }
+    }
   }
-  decorated.sort(
+
+  if (bestBucketLen === 0) return [];
+
+  const terms = q.includes(" ") ? q.split(/\s+/).filter((t) => t.length > 0) : [q];
+  const hitIndices: number[] = [];
+  const hitScores: number[] = [];
+  const hitRecencies: number[] = [];
+  const hitRanges: MatchRange[][] = [];
+  const alphaMasks = idx.alphaMasks;
+  const digitMasks = idx.digitMasks;
+  const folded = idx.folded;
+
+  if (bestBucket >= 0) {
+    const list = idx.postings[bestBucket];
+    for (let i = 0; i < list.length; i++) {
+      const k = list[i];
+      if ((alphaMasks[k] & qAlpha) !== qAlpha || (digitMasks[k] & qDigit) !== qDigit) continue;
+      const m = matchFolded(q, folded[k], terms);
+      if (m === null) continue;
+      hitIndices.push(k);
+      hitScores.push(m.score);
+      hitRecencies.push(recencyOf(items[k], now));
+      hitRanges.push(m.ranges);
+    }
+  } else {
+    for (let k = 0; k < items.length; k++) {
+      const m = matchFolded(q, folded[k], terms);
+      if (m === null) continue;
+      hitIndices.push(k);
+      hitScores.push(m.score);
+      hitRecencies.push(recencyOf(items[k], now));
+      hitRanges.push(m.ranges);
+    }
+  }
+
+  const hLen = hitIndices.length;
+  const order = new Array<number>(hLen);
+  for (let i = 0; i < hLen; i++) order[i] = i;
+  order.sort(
     (a, b) =>
-      b.hit.score - a.hit.score ||
-      b.recency - a.recency ||
-      compareTitles(a.hit.item, b.hit.item),
+      hitScores[b] - hitScores[a] ||
+      hitRecencies[b] - hitRecencies[a] ||
+      titleRank[hitIndices[a]] - titleRank[hitIndices[b]],
   );
-  return decorated.map((d) => d.hit);
+  const out = new Array<SearchHit>(hLen);
+  for (let i = 0; i < hLen; i++) {
+    const j = order[i];
+    out[i] = { item: items[hitIndices[j]], score: hitScores[j], ranges: hitRanges[j] };
+  }
+  return out;
 }
 
 interface ScopedQuery {

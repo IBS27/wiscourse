@@ -96,7 +96,11 @@ export const AgendaItem = memo(function AgendaItem({
         first && "before:absolute before:top-0 before:right-4 before:left-[45px] before:h-px before:bg-line md:before:right-6 md:before:left-[53px]",
         compact && "pr-[14px] pl-[14px] after:left-[43px] before:left-[43px] md:pr-[14px] md:pl-[14px] md:after:left-[43px] md:before:left-[43px]",
       )}
-      style={courseStyle(color(item.courseCanvasId))}
+      style={{
+        ...courseStyle(color(item.courseCanvasId)),
+        contentVisibility: "auto",
+        containIntrinsicSize: "auto 62px",
+      }}
     >
       <button
         type="button"

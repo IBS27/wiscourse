@@ -45,19 +45,23 @@ export const index = query({
     const visibleRows = result.page.filter((row) => currentIds.has(row.courseCanvasId));
     const folderIds = new Set<number>();
     for (const row of visibleRows) {
-      if (row.kind === "file" && row.folderCanvasId !== undefined) folderIds.add(row.folderCanvasId);
+      if (row.kind === "file" && row.folderCanvasId !== undefined && row.folderPath === undefined) {
+        folderIds.add(row.folderCanvasId);
+      }
     }
-    // Files often share a folder. Read each folder once per query execution,
-    // so names still update live and nothing is cached across users or pages.
-    const folderPaths = new Map(
-      await Promise.all([...folderIds].map(async (canvasId) => {
-        const folder = await ctx.db
-          .query("folders")
-          .withIndex("by_user_canvasId", (q) => q.eq("userId", userId).eq("canvasId", canvasId))
-          .unique();
-        return [canvasId, folder?.fullName] as const;
-      })),
-    );
+    // Denormalized `folderPath` handles synced files with zero DB lookups;
+    // fall back to reading `folders` only for legacy un-backfilled entries.
+    const folderPaths = folderIds.size === 0
+      ? new Map<number, string | undefined>()
+      : new Map(
+          await Promise.all([...folderIds].map(async (canvasId) => {
+            const folder = await ctx.db
+              .query("folders")
+              .withIndex("by_user_canvasId", (q) => q.eq("userId", userId).eq("canvasId", canvasId))
+              .unique();
+            return [canvasId, folder?.fullName] as const;
+          })),
+        );
     const page = visibleRows.map((row) => {
       const { _id, _creationTime, userId: owner, ...entry } = row;
       void _id;
@@ -66,9 +70,11 @@ export const index = query({
       const path = `courses/${entry.courseCanvasId}`;
       return {
         ...entry,
-        folderPath: entry.kind === "file" && entry.folderCanvasId !== undefined
-          ? folderPaths.get(entry.folderCanvasId)
-          : undefined,
+        folderPath:
+          entry.folderPath ??
+          (entry.kind === "file" && entry.folderCanvasId !== undefined
+            ? folderPaths.get(entry.folderCanvasId)
+            : undefined),
         htmlUrl:
           entry.htmlUrl ||
           `https://${host}/${path}${

@@ -28,6 +28,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { subtask, todoCanvasKind, todoRef } from "./schema";
 import { requireUserId } from "./lib/auth";
 import { DAY_MS } from "./lib/time";
+import { bumpIcsRevision } from "./lib/projections";
 import { activeCourseIds } from "./lib/courses";
 
 const DEFAULT_PAST_MS = 30 * DAY_MS;
@@ -258,18 +259,115 @@ export async function buildList(
   const now = args.now ?? Date.now();
   const from = args.from ?? now - DEFAULT_PAST_MS;
   const to = args.to ?? now + DEFAULT_FUTURE_MS;
+
   const compact = preloaded?.compact ?? (await compactListsEnabled(ctx));
 
-  // The date range excludes historical work. Querying it once avoids one
-  // index seek per active course; course visibility is applied by push().
-  const dueWindow = (q: { eq(f: "userId", v: string): { gte(f: "dueAt", v: number): { lte(f: "dueAt", v: number): IndexRange } } }) =>
-    q.eq("userId", userId).gte("dueAt", from).lte("dueAt", to);
-
-  const [todos, activeIds, assignments, quizzes, discussions] = await Promise.all([
-    todoMap(ctx, userId),
+  // Per-course fast path: use courseTodoSnapshots for every active course that
+  // has one, and fall back to source tables only for missing active courses.
+  const [snapshots, activeIds] = await Promise.all([
+    ctx.db
+      .query("courseTodoSnapshots")
+      .withIndex("by_user_active", (q) => q.eq("userId", userId).eq("active", true))
+      .collect(),
     preloaded?.activeIds
       ? Promise.resolve(preloaded.activeIds)
       : activeCourseIds(ctx, userId, compact),
+  ]);
+
+  const snapshotByCourse = new Map(snapshots.map((s) => [s.courseCanvasId, s]));
+  const coveredSnapshots: Doc<"courseTodoSnapshots">[] = [];
+  const missingIds = new Set<number>();
+  for (const id of activeIds) {
+    const snap = snapshotByCourse.get(id);
+    if (snap !== undefined) coveredSnapshots.push(snap);
+    else missingIds.add(id);
+  }
+
+  const pushSnapshotItems = (
+    canvasPlanMap: ReadonlyMap<string, Doc<"todos">>,
+    items: TodoItem[],
+    seen?: Set<string>,
+  ) => {
+    for (const snap of coveredSnapshots) {
+      const courseCanvasId = snap.courseCanvasId;
+      for (const entry of snap.items) {
+        const key = `${entry.kind}:${entry.canvasId}`;
+        const todo = canvasPlanMap.get(key);
+        const inWindow = entry.dueAt !== undefined && entry.dueAt >= from && entry.dueAt <= to;
+        const hasVisiblePlan =
+          todo !== undefined && (todo.doneAt === undefined || todo.doneAt >= from);
+        if (!inWindow && !hasVisiblePlan) continue;
+        if (seen !== undefined) seen.add(key);
+        items.push({
+          key,
+          kind: entry.kind,
+          canvasId: entry.canvasId,
+          courseCanvasId,
+          title: entry.title,
+          dueAt: entry.dueAt,
+          pointsPossible: entry.pointsPossible,
+          htmlUrl: entry.htmlUrl,
+          quizCanvasId: entry.quizCanvasId,
+          discussionCanvasId: entry.discussionCanvasId,
+          submission: entry.submission,
+          submittedAt: entry.submittedAt,
+          score: entry.score,
+          ...planFields(todo),
+        });
+      }
+    }
+  };
+
+  if (missingIds.size === 0) {
+    const [localTodos, unattributedTodos, ...canvasTodoGroups] = await Promise.all([
+      ctx.db
+        .query("todos")
+        .withIndex("by_user_source", (q) => q.eq("userId", userId).eq("source", "local"))
+        .collect(),
+      ctx.db
+        .query("todos")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", userId).eq("courseCanvasId", undefined),
+        )
+        .collect(),
+      ...coveredSnapshots.map((s) =>
+        ctx.db
+          .query("todos")
+          .withIndex("by_user_course", (q) =>
+            q.eq("userId", userId).eq("courseCanvasId", s.courseCanvasId),
+          )
+          .collect(),
+      ),
+    ]);
+    const canvasPlanMap = new Map<string, Doc<"todos">>();
+    for (const group of [unattributedTodos, ...canvasTodoGroups]) {
+      for (const row of group) {
+        if (row.source === "canvas" && row.canvasKind !== undefined && row.canvasId !== undefined) {
+          canvasPlanMap.set(`${row.canvasKind}:${row.canvasId}`, row);
+        }
+      }
+    }
+
+    const items: TodoItem[] = [];
+    pushSnapshotItems(canvasPlanMap, items);
+    for (const t of localTodos) items.push(toLocalItem(t));
+
+    return items.sort((a, b) => {
+      if (a.dueAt !== b.dueAt) {
+        if (a.dueAt === undefined) return 1;
+        if (b.dueAt === undefined) return -1;
+        return a.dueAt - b.dueAt;
+      }
+      return a.title.localeCompare(b.title);
+    });
+  }
+
+  // Fallback only for active courses not yet materialized into courseTodoSnapshots.
+  const dueWindow = (q: { eq(f: "userId", v: string): { gte(f: "dueAt", v: number): { lte(f: "dueAt", v: number): IndexRange } } }) =>
+    q.eq("userId", userId).gte("dueAt", from).lte("dueAt", to);
+
+  const [todos, assignments, quizzes, discussions] = await Promise.all([
+    todoMap(ctx, userId),
     ctx.db.query(compact ? "assignmentSummaries" : "assignments").withIndex("by_user_dueAt", dueWindow).collect(),
     ctx.db.query(compact ? "quizSummaries" : "quizzes").withIndex("by_user_dueAt", dueWindow).collect(),
     ctx.db.query(compact ? "discussionSummaries" : "discussions").withIndex("by_user_dueAt", dueWindow).collect(),
@@ -277,11 +375,12 @@ export async function buildList(
 
   const items: TodoItem[] = [];
   const seen = new Set<string>();
+  pushSnapshotItems(todos.canvas, items, seen);
 
   const push = (r: CanvasRow) => {
     const key = `${r.kind}:${r.row.canvasId}`;
     if (seen.has(key) || !isTodo(r)) return;
-    if (!activeIds.has(r.row.courseCanvasId)) return;
+    if (!missingIds.has(r.row.courseCanvasId)) return;
     seen.add(key);
     items.push(toCanvasItem(r, todos.canvas.get(key)));
   };
@@ -297,7 +396,7 @@ export async function buildList(
   for (const [key, todo] of todos.canvas) {
     if (seen.has(key) || todo.canvasKind === undefined || todo.canvasId === undefined) continue;
     if (todo.doneAt !== undefined && todo.doneAt < from) continue;
-    if (todo.courseCanvasId !== undefined && !activeIds.has(todo.courseCanvasId)) continue;
+    if (todo.courseCanvasId !== undefined && !missingIds.has(todo.courseCanvasId)) continue;
     extraTodos.push({ kind: todo.canvasKind, canvasId: todo.canvasId });
   }
   if (extraTodos.length > 0) {
@@ -447,7 +546,7 @@ export async function insertLocalTask(
   const title = args.title.trim();
   if (title.length === 0) throw new Error("Title is required");
   const notes = args.notes?.trim();
-  return await ctx.db.insert("todos", {
+  const id = await ctx.db.insert("todos", {
     userId,
     source: "local",
     title,
@@ -457,6 +556,8 @@ export async function insertLocalTask(
     notes: notes === "" ? undefined : notes,
     subtasks: [],
   });
+  await bumpIcsRevision(ctx, userId);
+  return id;
 }
 
 export async function ownLocalTask(
@@ -489,6 +590,7 @@ export async function patchLocalTask(
     patch.courseCanvasId = args.courseCanvasId ?? undefined;
   }
   await ctx.db.patch(todoId, patch);
+  await bumpIcsRevision(ctx, userId);
 }
 
 export async function deleteLocalTask(
@@ -498,6 +600,7 @@ export async function deleteLocalTask(
 ): Promise<void> {
   await ownLocalTask(ctx, userId, todoId);
   await ctx.db.delete(todoId);
+  await bumpIcsRevision(ctx, userId);
 }
 
 export interface PlanPatch {
@@ -535,6 +638,7 @@ export async function patchPlan(
   if (args.subtasks !== undefined) patch.subtasks = args.subtasks;
   await ctx.db.patch(t._id, patch);
   await compact(ctx, t._id);
+  await bumpIcsRevision(ctx, userId);
 }
 
 /** One todo as the list shows it, or null when it is gone or not the user's. */
@@ -618,6 +722,7 @@ export const setDone = mutation({
       doneBySubmission: undefined,
     });
     await compact(ctx, t._id);
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });
@@ -643,6 +748,7 @@ export const addSubtask = mutation({
     await ctx.db.patch(t._id, {
       subtasks: [...t.subtasks, { id: crypto.randomUUID(), title, done: false }],
     });
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });
@@ -658,6 +764,7 @@ export const setSubtaskDone = mutation({
         s.id === args.subtaskId ? { ...s, done: args.done } : s,
       ),
     });
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });
@@ -672,6 +779,7 @@ export const removeSubtask = mutation({
       subtasks: t.subtasks.filter((s) => s.id !== args.subtaskId),
     });
     await compact(ctx, t._id);
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });

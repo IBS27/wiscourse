@@ -10,6 +10,7 @@ export interface Announcement {
   canvasId: number;
   title: string;
   message?: string;
+  excerpt?: string;
   authorName?: string;
   postedAt?: number;
   htmlUrl: string;
@@ -17,6 +18,7 @@ export interface Announcement {
 
 export const AnnouncementRow = memo(function AnnouncementRow({
   announcement,
+  body,
   courseId,
   open,
   unread,
@@ -25,27 +27,29 @@ export const AnnouncementRow = memo(function AnnouncementRow({
   onToggle,
 }: {
   announcement: Announcement;
+  body?: string;
   courseId: number;
   open: boolean;
   unread: boolean;
   now: number;
   /** Set when the row was opened by a deep link rather than a click. */
   autoScroll?: boolean;
-  onToggle: () => void;
+  onToggle: (canvasId: number) => void;
 }) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     if (autoScroll) ref.current?.scrollIntoView({ block: "center" });
   }, [autoScroll]);
 
+  const resolvedMessage = body ?? announcement.message;
   const author = announcement.authorName ?? "Course staff";
   const links = useMemo(
-    () => (open ? detectLinks(announcement.message, courseId) : []),
-    [open, announcement.message, courseId],
+    () => (open ? detectLinks(resolvedMessage, courseId) : []),
+    [open, resolvedMessage, courseId],
   );
   const excerpt = useMemo(
-    () => (open ? "" : preview(announcement.message)),
-    [open, announcement.message],
+    () => (open ? "" : (announcement.excerpt ?? preview(resolvedMessage))),
+    [open, announcement.excerpt, resolvedMessage],
   );
 
   const when = announcement.postedAt === undefined ? undefined : formatAgo(announcement.postedAt, now);
@@ -53,11 +57,12 @@ export const AnnouncementRow = memo(function AnnouncementRow({
   return (
     <article
       ref={ref}
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 74px" }}
       className="relative after:absolute after:right-4 after:bottom-0 after:left-[34px] after:h-px after:bg-line md:after:right-6 md:after:left-[42px]"
     >
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onToggle(announcement.canvasId)}
         aria-expanded={open}
         className="group grid w-full grid-cols-[6px_minmax(0,1fr)] gap-x-3 px-4 py-[13px] text-left transition-colors outline-none hover:bg-hover focus-visible:bg-hover md:px-6"
       >
@@ -91,7 +96,7 @@ export const AnnouncementRow = memo(function AnnouncementRow({
       {open && (
         <div className="pr-4 pb-5 pl-[34px] md:pr-6 md:pl-[42px]">
           <CanvasHtml
-            html={announcement.message}
+            html={resolvedMessage}
             courseId={courseId}
             className="max-w-[720px] text-[13.5px]"
           />

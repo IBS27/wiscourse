@@ -19,8 +19,8 @@ import {
 import { formatBytes } from "@/lib/format";
 import { folderHref, pageHref, todoHref, todoKey, type TodoKind } from "@/lib/course-routes";
 
-export type ModuleDoc = Doc<"modules">;
-export type ModuleItemDoc = Doc<"moduleItems">;
+export type ModuleDoc = Omit<Doc<"modules">, "_id" | "_creationTime" | "userId" | "syncedAt">;
+export type ModuleItemDoc = Omit<Doc<"moduleItems">, "_id" | "_creationTime" | "userId" | "courseCanvasId" | "syncedAt">;
 export type ModuleWithItems = ModuleDoc & { items: ModuleItemDoc[] };
 export type FileDoc = Doc<"files">;
 

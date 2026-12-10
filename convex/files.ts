@@ -64,6 +64,16 @@ async function freshFilesForCourse(
   courseCanvasId: number,
   since: number,
 ) {
+  // 1-doc materialized hubMeta fast path avoids dual files index scans.
+  const hubMeta = await ctx.db
+    .query("courseHubMeta")
+    .withIndex("by_user_course", (q) =>
+      q.eq("userId", userId).eq("courseCanvasId", courseCanvasId),
+    )
+    .unique();
+  if (hubMeta !== null) {
+    return hubMeta.recentFiles.filter((f) => f.at >= since);
+  }
   const [recent, undated] = await Promise.all([
     ctx.db
       .query("files")

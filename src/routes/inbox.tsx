@@ -1,5 +1,6 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
-import { useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { useMediaQuery } from "@/lib/clock";
 import { useMutation } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { FeedItem } from "../../convex/inbox";
@@ -251,15 +252,7 @@ const WIDE = "(min-width: 1024px)";
 
 /** True at Tailwind's `lg`, where the list and reading pane sit side by side. */
 function useWide(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      if (typeof window.matchMedia !== "function") return () => {};
-      const mq = window.matchMedia(WIDE);
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    },
-    () => typeof window.matchMedia === "function" && window.matchMedia(WIDE).matches,
-  );
+  return useMediaQuery(WIDE);
 }
 
 function Empty({

@@ -137,13 +137,14 @@ export async function updateSearchEntry<T extends TableNames>(
   table: T,
   source: Source<T>,
   courseActivity = new Map<string, boolean>(),
+  folderPaths?: Map<number, string | undefined>,
 ): Promise<void> {
   if (!(table in kinds)) return;
   const document = source as unknown as Source<TableNames>;
   let entry = summarize(table, document);
   if (entry && entry.kind !== "course") {
     const { userId, courseCanvasId } = entry;
-    const key = JSON.stringify([userId, courseCanvasId]);
+    const key = `${userId}:${courseCanvasId}`;
     if (!courseActivity.has(key)) {
       const course = await ctx.db
         .query("searchEntries")
@@ -157,6 +158,23 @@ export async function updateSearchEntry<T extends TableNames>(
       courseActivity.set(key, course?.active === true);
     }
     if (!courseActivity.get(key)) entry = undefined;
+  }
+  if (entry && entry.kind === "file" && entry.folderCanvasId !== undefined) {
+    const fid = entry.folderCanvasId;
+    let folderPath: string | undefined;
+    if (folderPaths && folderPaths.has(fid)) {
+      folderPath = folderPaths.get(fid);
+    } else {
+      const folder = await ctx.db
+        .query("folders")
+        .withIndex("by_user_canvasId", (q) =>
+          q.eq("userId", entry!.userId).eq("canvasId", fid),
+        )
+        .unique();
+      folderPath = folder?.fullName;
+      folderPaths?.set(fid, folderPath);
+    }
+    if (folderPath !== undefined) entry = { ...entry, folderPath };
   }
   if (!entry) {
     const row = document as { userId: string; canvasId: number };

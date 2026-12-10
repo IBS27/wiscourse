@@ -79,10 +79,43 @@ const SANITIZE = {
   ALLOW_DATA_ATTR: false,
 };
 
-function transform(html: string, courseId: number): { markup: string; headings: Heading[] } {
-  const headings: Heading[] = [];
-  if (html.trim() === "") return { markup: "", headings };
+const MAX_TRANSFORM_CACHE = 64;
+const transformCache = new Map<string, { markup: string; headings: Heading[] }>();
+const NON_SPACE_RE = /[^\s\u00a0]/;
+let arrowNodeTemplate: Element | null = null;
+let fileNodeTemplate: Element | null = null;
 
+function cloneArrowSvg(): Node {
+  if (arrowNodeTemplate === null) {
+    const tmp = document.createElement("span");
+    tmp.innerHTML = ARROW_SVG;
+    arrowNodeTemplate = tmp.firstElementChild!;
+  }
+  return arrowNodeTemplate.cloneNode(true);
+}
+
+function cloneFileSvg(): Node {
+  if (fileNodeTemplate === null) {
+    const tmp = document.createElement("span");
+    tmp.innerHTML = FILE_SVG;
+    fileNodeTemplate = tmp.firstElementChild!;
+  }
+  return fileNodeTemplate.cloneNode(true);
+}
+
+function transform(html: string, courseId: number): { markup: string; headings: Heading[] } {
+  const trimmed = html.trim();
+  if (trimmed === "") return { markup: "", headings: [] };
+  const cacheKey = `${courseId}:${html}`;
+  const cached = transformCache.get(cacheKey);
+  if (cached !== undefined) {
+    // Refresh LRU order
+    transformCache.delete(cacheKey);
+    transformCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const headings: Heading[] = [];
   // Only run the pre-DOMPurify DOMParser pass when an iframe is actually present.
   let sourceHtml = html;
   if (/<iframe\b/i.test(html)) {
@@ -100,32 +133,42 @@ function transform(html: string, courseId: number): { markup: string; headings: 
   const root = document.createElement("div");
   root.appendChild(fragment);
 
-  for (const anchor of Array.from(root.querySelectorAll("a"))) rewriteAnchor(anchor, courseId);
-
-  // Canvas editors leave `<p>&nbsp;</p>` spacers that read as big gaps.
-  for (const p of Array.from(root.querySelectorAll("p"))) {
-    if (p.children.length === 0 && (p.textContent ?? "").replace(/[\s\u00a0]/g, "") === "") p.remove();
-  }
-
   const used = new Set<string>();
-  for (const node of Array.from(root.querySelectorAll("h2, h3"))) {
-    const level = node.tagName === "H2" ? 2 : 3;
-    const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (text === "") continue;
-    const id = uniqueId(node.getAttribute("id") ?? slug(text), used);
-    node.setAttribute("id", id);
-    headings.push({ id, level, text });
+  const tables: Element[] = [];
+  for (const el of Array.from(root.querySelectorAll("a, p, h2, h3, table"))) {
+    const tag = el.tagName;
+    if (tag === "A") {
+      rewriteAnchor(el as HTMLAnchorElement, courseId);
+    } else if (tag === "P") {
+      if (el.children.length === 0 && !NON_SPACE_RE.test(el.textContent ?? "")) el.remove();
+    } else if (tag === "H2" || tag === "H3") {
+      const level = tag === "H2" ? 2 : 3;
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (text === "") continue;
+      const id = uniqueId(el.getAttribute("id") ?? slug(text), used);
+      el.setAttribute("id", id);
+      headings.push({ id, level, text });
+    } else if (tag === "TABLE") {
+      tables.push(el);
+    }
   }
 
   // Wide tables scroll on their own rather than stretching the column.
-  for (const table of Array.from(root.querySelectorAll("table"))) {
+  for (let i = tables.length - 1; i >= 0; i--) {
+    const table = tables[i];
     const wrap = document.createElement("div");
     wrap.setAttribute("data-table-wrap", "");
     table.replaceWith(wrap);
     wrap.appendChild(table);
   }
 
-  return { markup: root.innerHTML, headings };
+  const result = { markup: root.innerHTML, headings };
+  if (transformCache.size >= MAX_TRANSFORM_CACHE) {
+    const oldest = transformCache.keys().next().value;
+    if (oldest !== undefined) transformCache.delete(oldest);
+  }
+  transformCache.set(cacheKey, result);
+  return result;
 }
 
 /** Canvas embeds (Kaltura, Google Docs, YouTube) become a link, not a frame. */
@@ -153,7 +196,7 @@ function rewriteAnchor(anchor: HTMLAnchorElement, courseId: number): void {
   if (anchor.getAttribute("rel") === EMBED_MARKER) {
     anchor.className = EMBED_CARD;
     openInNewTab(anchor);
-    anchor.insertAdjacentHTML("beforeend", ARROW_SVG);
+    anchor.appendChild(cloneArrowSvg());
     return;
   }
   // In-page anchors (Canvas syllabi love them) stay in the page.
@@ -176,13 +219,13 @@ function rewriteAnchor(anchor: HTMLAnchorElement, courseId: number): void {
     anchor.className = FILE_CHIP;
     const name = (anchor.textContent ?? "").trim();
     anchor.textContent = name === "" ? "File" : name;
-    anchor.insertAdjacentHTML("afterbegin", FILE_SVG);
+    anchor.prepend(cloneFileSvg());
     return;
   }
   anchor.setAttribute("href", target.href);
   anchor.className = EXTERNAL_LINK;
   openInNewTab(anchor);
-  anchor.insertAdjacentHTML("beforeend", ARROW_SVG);
+  anchor.appendChild(cloneArrowSvg());
 }
 
 function openInNewTab(anchor: HTMLAnchorElement): void {

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import {
   BarChart3,
@@ -8,7 +9,7 @@ import {
   ListChecks,
   MessageCircle,
 } from "lucide-react";
-import { buildAgenda } from "@/lib/agenda";
+import { agendaDay } from "@/lib/agenda";
 import { useNow, useToday } from "@/lib/hooks";
 
 export const NAV = [
@@ -33,15 +34,24 @@ export function useNavCounts(): { home: number; inbox: number } {
   const feed = useInboxFeed();
   const today = useToday();
   const now = useNow();
-  let home = 0;
-  if (items) {
-    const buckets = buildAgenda(items, { todayKey: today, now });
-    for (const b of buckets) {
-      if (b.id === "overdue" || b.id === "today") {
-        home += b.items.filter((i) => i.doneAt === undefined).length;
-      }
+  const home = useMemo(() => {
+    if (!items) return 0;
+    let count = 0;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.doneAt !== undefined) continue;
+      const day = agendaDay(item, today, now);
+      if (day === "overdue" || day === today) count++;
     }
-  }
-  const inbox = feed?.filter((f) => !f.seen).length ?? 0;
+    return count;
+  }, [items, today, now]);
+  const inbox = useMemo(() => {
+    if (!feed) return 0;
+    let count = 0;
+    for (let i = 0; i < feed.length; i++) {
+      if (!feed[i].seen) count++;
+    }
+    return count;
+  }, [feed]);
   return { home, inbox };
 }

@@ -9,7 +9,7 @@ const DropdownMenuSubTrigger = Primitive.SubTrigger;
 const DropdownMenuRadioGroup = Primitive.RadioGroup;
 
 const contentClass =
-  "z-50 min-w-[232px] rounded-lg border border-line bg-raised p-1 text-[13px] text-ink shadow-menu outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0";
+  "ui-menu z-50 min-w-[232px] rounded-lg border border-line bg-raised p-1 text-[13px] text-ink shadow-menu outline-none";
 
 function DropdownMenuContent({
   className,

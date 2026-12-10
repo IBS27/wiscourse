@@ -1,5 +1,6 @@
 import { sameValue } from "./lib/equality";
 import { syncListSummary } from "./lib/listSummaries";
+import { patchManifestRow } from "./lib/syncManifest";
 import { getCanvasClient } from "./credentials";
 import { courseInstructors } from "./sync";
 import { v } from "convex/values";
@@ -180,8 +181,12 @@ export const roster = internalMutation({
       )
       .unique();
     if (course && !sameValue(course.instructors, a.instructors)) {
+      const updated = { ...course, instructors: a.instructors };
       await ctx.db.patch(course._id, { instructors: a.instructors, syncedAt: Date.now() });
-      await syncListSummary(ctx, "courses", { ...course, instructors: a.instructors });
+      await Promise.all([
+        syncListSummary(ctx, "courses", updated),
+        patchManifestRow(ctx, a.userId, "courses", 0, a.courseCanvasId, updated),
+      ]);
     }
     return null;
   },

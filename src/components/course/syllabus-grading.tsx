@@ -8,11 +8,11 @@ import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 
 export function SyllabusGrading({ canvasId }: { canvasId: number }) {
-  const grades = useQuery(api.grades.course, { courseCanvasId: canvasId });
+  const grades = useQuery(api.grades.summary, { courseCanvasId: canvasId });
   if (grades === undefined || grades === null) return null;
   if (grades.course.applyAssignmentGroupWeights !== true) return null;
 
-  const rows = grades.groups.filter(
+  const rows = grades.groupWeights.filter(
     (group): group is typeof group & { groupWeight: number } => group.groupWeight !== undefined,
   );
   if (rows.length === 0) return null;

@@ -6,6 +6,7 @@ import { v } from "convex/values";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserId } from "./lib/auth";
+import { bumpIcsRevision } from "./lib/projections";
 import { localEventFields } from "./schema";
 import { DAY_MS } from "./lib/time";
 
@@ -75,7 +76,9 @@ export async function insertLocalEvent(
   userId: string,
   fields: LocalEventFields,
 ): Promise<Id<"calendarEvents">> {
-  return await ctx.db.insert("calendarEvents", { userId, source: "local", ...cleanEvent(fields) });
+  const id = await ctx.db.insert("calendarEvents", { userId, source: "local", ...cleanEvent(fields) });
+  await bumpIcsRevision(ctx, userId);
+  return id;
 }
 
 export async function replaceLocalEvent(
@@ -86,6 +89,7 @@ export async function replaceLocalEvent(
 ): Promise<void> {
   await ownLocalEvent(ctx, userId, id);
   await ctx.db.replace(id, { userId, source: "local", ...cleanEvent(fields) });
+  await bumpIcsRevision(ctx, userId);
 }
 
 export async function deleteLocalEvent(
@@ -95,6 +99,7 @@ export async function deleteLocalEvent(
 ): Promise<void> {
   await ownLocalEvent(ctx, userId, id);
   await ctx.db.delete(id);
+  await bumpIcsRevision(ctx, userId);
 }
 
 export const createEvent = mutation({
@@ -125,6 +130,7 @@ export const deleteEvent = mutation({
     if (existing === null || existing.userId !== userId) return null;
     if (existing.source !== "local") throw new Error("Canvas events are read-only");
     await ctx.db.delete(args.id);
+    await bumpIcsRevision(ctx, userId);
     return null;
   },
 });

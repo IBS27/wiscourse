@@ -163,6 +163,60 @@ export const dispatchFullSync = internalMutation({
   },
 });
 
+/**
+ * One-time rollout backfill: fans out one Workpool job per user to populate
+ * `pageSummaries` and all materialized `course*` read projections without
+ * looping over users in a single transaction.
+ */
+export const dispatchProjectionBackfill = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const batch = await ctx.db
+      .query("canvasCredentials")
+      .paginate({ cursor: args.cursor ?? null, numItems: TRIPWIRE_BATCH });
+    await Promise.all(
+      batch.page.map((credential) =>
+        syncPool.enqueueAction(ctx, internal.sync.backfillUserProjections, {
+          userId: credential.userId,
+        }),
+      ),
+    );
+    if (!batch.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sync.dispatchProjectionBackfill, {
+        cursor: batch.continueCursor,
+      });
+    }
+    return null;
+  },
+});
+
+export const backfillUserProjections = internalAction({
+  args: { userId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    const courseIds: number[] = await ctx.runQuery(
+      internal.listMigration.userCourseIds,
+      { userId },
+    );
+    for (const courseCanvasId of courseIds) {
+      let cursor: string | null = null;
+      do {
+        const res: { cursor: string; done: boolean } = await ctx.runMutation(
+          internal.listMigration.backfillCoursePages,
+          { userId, courseCanvasId, cursor },
+        );
+        cursor = res.done ? null : res.cursor;
+      } while (cursor !== null);
+      await ctx.runMutation(internal.listMigration.backfillCourseProjections, {
+        userId,
+        courseCanvasId,
+      });
+    }
+    return null;
+  },
+});
+
 export const enqueueFullSync = internalMutation({
   args: { userId: v.string() },
   returns: v.null(),
@@ -255,10 +309,6 @@ async function runFullSync(
   session: CanvasSession,
 ): Promise<void> {
   const { client } = session;
-  await ctx.runMutation(internal.syncStore.setSyncStatus, {
-    userId,
-    status: "syncing",
-  });
 
   const courseIncludes = [
     "term",
@@ -318,19 +368,20 @@ async function runFullSync(
         ),
       undefined,
     );
-    const submissions = active
-      ? await tolerateDisabledTab(
-          () =>
-            client.getPaginated<CanvasSubmission>(
-              `/courses/${course.id}/students/submissions`,
-              {
-                "student_ids[]": ["self"],
-                "include[]": ["submission_comments"],
-              },
-            ),
-          [],
-        )
-      : [];
+    const submissions =
+      active && assignments !== undefined && assignments.length > 0
+        ? await tolerateDisabledTab(
+            () =>
+              client.getPaginated<CanvasSubmission>(
+                `/courses/${course.id}/students/submissions`,
+                {
+                  "student_ids[]": ["self"],
+                  "include[]": ["submission_comments"],
+                },
+              ),
+            [],
+          )
+        : [];
     const submissionByAssignment = new Map(
       submissions.map((submission) => [submission.assignment_id, submission]),
     );

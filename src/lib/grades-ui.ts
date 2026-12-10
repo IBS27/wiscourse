@@ -118,8 +118,23 @@ export function usesWeights(summary: Summary): boolean {
   return summary.weighted && summary.groups.some((group) => group.weight > 0);
 }
 
+export interface SummaryMetrics {
+  usesWeights: boolean;
+  weightedGroupCount: number;
+  coverage: number;
+  pointsSettled: number;
+  pointsTotal: number;
+}
+
 /** "65% of grade" · "90 of 460 pts". Undefined when there is nothing to measure. */
-export function coverageLabel(summary: Summary, long = false): string | undefined {
+export function coverageLabel(summary: Summary | SummaryMetrics, long = false): string | undefined {
+  if ("usesWeights" in summary) {
+    if (summary.usesWeights) {
+      return `${Math.round(summary.coverage * 100)}% of ${long ? "the grade" : "grade"}`;
+    }
+    if (summary.pointsTotal <= 0) return undefined;
+    return `${formatPoints(summary.pointsSettled)} of ${formatPoints(summary.pointsTotal)} pts`;
+  }
   if (usesWeights(summary)) {
     return `${Math.round(summary.coverage * 100)}% of ${long ? "the grade" : "grade"}`;
   }
@@ -129,7 +144,14 @@ export function coverageLabel(summary: Summary, long = false): string | undefine
 }
 
 /** "weighted · 4 groups" · "points · 460 possible". */
-export function schemeLabel(summary: Summary): string {
+export function schemeLabel(summary: Summary | SummaryMetrics): string {
+  if ("usesWeights" in summary) {
+    if (summary.usesWeights) {
+      const n = summary.weightedGroupCount;
+      return `weighted · ${n} group${n === 1 ? "" : "s"}`;
+    }
+    return summary.pointsTotal > 0 ? `points · ${formatPoints(summary.pointsTotal)} possible` : "points";
+  }
   if (usesWeights(summary)) {
     const n = summary.groups.filter((group) => group.weight > 0).length;
     return `weighted · ${n} group${n === 1 ? "" : "s"}`;
@@ -174,9 +196,19 @@ export function cutoffLabel(entry: SchemeEntry): string {
 
 /** The first counted assignment still waiting on a grade — "nothing graded yet". */
 export function firstExpected(summary: Summary): GradeRow | undefined {
-  const pending = summary.groups
-    .flatMap((group) => group.rows)
-    .filter((r) => r.counted && !r.graded)
-    .map((r) => r.row);
-  return pending.sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity))[0];
+  let best: GradeRow | undefined;
+  let bestDue = Infinity;
+  for (let g = 0; g < summary.groups.length; g++) {
+    const rows = summary.groups[g].rows;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.counted || r.graded) continue;
+      const due = r.row.dueAt ?? Infinity;
+      if (best === undefined || due < bestDue) {
+        best = r.row;
+        bestDue = due;
+      }
+    }
+  }
+  return best;
 }

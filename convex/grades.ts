@@ -17,7 +17,8 @@ import type { Doc } from "./_generated/dataModel";
 import { gradingSchemeEntry } from "./schema";
 import { requireUserId } from "./lib/auth";
 import { compactListsEnabled } from "./lib/listSummaries";
-import type { GradeCourse, GradeGroup, GradeRow, Gradebook } from "./lib/grades";
+import { latestPosted, summarize, type GradeCourse, type GradeGroup, type GradeRow, type Gradebook } from "./lib/grades";
+import { patchCourseGradeCutoffs } from "./lib/projections";
 
 const UNGROUPED_CANVAS_ID = 0; // Canvas ids start at 1, so 0 is free
 const UNGROUPED_NAME = "Assignments";
@@ -178,12 +179,109 @@ async function prefFor(
   );
 }
 
+export interface GradeSummaryRow {
+  courseCanvasId: number;
+  course: GradeCourse;
+  weighted: boolean;
+  usesWeights: boolean;
+  weightedGroupCount: number;
+  coverage: number;
+  pointsSettled: number;
+  pointsTotal: number;
+  pointsRemaining: number;
+  gradedCount: number;
+  assignmentCount: number;
+  heaviestGroup?: { name: string; weight: number };
+  groupWeights: Array<{
+    canvasId: number;
+    name: string;
+    groupWeight?: number;
+  }>;
+  latestPosted?: {
+    canvasId: number;
+    name: string;
+    score: number;
+    pointsPossible?: number;
+    postedAt: number;
+  };
+}
+
+function summarizeBookToRow(courseCanvasId: number, book: Gradebook): GradeSummaryRow {
+  const s = summarize(book);
+  const latest = latestPosted(book);
+  let pointsSettled = 0;
+  let weightedGroupCount = 0;
+  for (const g of s.groups) {
+    pointsSettled += g.settledPossible;
+    if (g.weight > 0) weightedGroupCount += 1;
+  }
+  const usesWeights = s.weighted && weightedGroupCount > 0;
+  const pointsTotal = pointsSettled + s.pointsRemaining;
+  let heaviestGroup: { name: string; weight: number } | undefined;
+  if (book.course.applyAssignmentGroupWeights) {
+    for (const g of book.groups) {
+      const w = g.groupWeight ?? 0;
+      if (w > 0 && (heaviestGroup === undefined || w > heaviestGroup.weight)) {
+        heaviestGroup = { name: g.name, weight: w };
+      }
+    }
+  }
+  let gradedCount = 0;
+  let assignmentCount = 0;
+  for (const g of book.groups) {
+    assignmentCount += g.assignments.length;
+    for (const a of g.assignments) {
+      if (a.postedAt !== undefined) gradedCount += 1;
+    }
+  }
+  return {
+    courseCanvasId,
+    course: book.course,
+    weighted: s.weighted,
+    usesWeights,
+    weightedGroupCount,
+    coverage: s.coverage,
+    pointsSettled,
+    pointsTotal,
+    pointsRemaining: s.pointsRemaining,
+    gradedCount,
+    assignmentCount,
+    heaviestGroup,
+    groupWeights: book.groups
+      .filter((g) => g.canvasId !== UNGROUPED_CANVAS_ID)
+      .map((g) => ({
+        canvasId: g.canvasId,
+        name: g.name,
+        groupWeight: g.groupWeight,
+      })),
+    latestPosted:
+      latest !== undefined && latest.score !== undefined && latest.postedAt !== undefined
+        ? {
+            canvasId: latest.canvasId,
+            name: latest.name,
+            score: latest.score,
+            pointsPossible: latest.pointsPossible,
+            postedAt: latest.postedAt,
+          }
+        : undefined,
+  };
+}
+
 export const course = query({
   args: { courseCanvasId: v.number() },
   handler: async (ctx, args): Promise<Gradebook | null> => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return null;
     const userId = identity.subject;
+    // 1-doc materialized gradebook fast path.
+    const cached = await ctx.db
+      .query("courseGradebooks")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", args.courseCanvasId),
+      )
+      .unique();
+    if (cached !== null) return cached.book;
+
     const compact = await compactListsEnabled(ctx);
     const [courseDoc, pref] = await Promise.all([
       ctx.db
@@ -199,44 +297,127 @@ export const course = query({
   },
 });
 
+/** Lightweight 1-doc grade summary for course overview & syllabus weighting. */
+export const summary = query({
+  args: { courseCanvasId: v.number() },
+  handler: async (ctx, args): Promise<GradeSummaryRow | null> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (identity === null) return null;
+    const userId = identity.subject;
+    const cached = await ctx.db
+      .query("courseGradeSummaries")
+      .withIndex("by_user_course", (q) =>
+        q.eq("userId", userId).eq("courseCanvasId", args.courseCanvasId),
+      )
+      .unique();
+    if (cached !== null) {
+      return {
+        courseCanvasId: cached.courseCanvasId,
+        course: cached.course,
+        weighted: cached.weighted,
+        usesWeights: cached.usesWeights,
+        weightedGroupCount: cached.weightedGroupCount,
+        coverage: cached.coverage,
+        pointsSettled: cached.pointsSettled,
+        pointsTotal: cached.pointsTotal,
+        pointsRemaining: cached.pointsRemaining,
+        gradedCount: cached.gradedCount,
+        assignmentCount: cached.assignmentCount,
+        heaviestGroup: cached.heaviestGroup,
+        groupWeights: cached.groupWeights,
+        latestPosted: cached.latestPosted,
+      };
+    }
+    const compact = await compactListsEnabled(ctx);
+    const [courseDoc, pref] = await Promise.all([
+      ctx.db
+        .query(compact ? "courseSummaries" : "courses")
+        .withIndex("by_user_canvasId", (q) =>
+          q.eq("userId", userId).eq("canvasId", args.courseCanvasId),
+        )
+        .unique(),
+      prefFor(ctx, userId, args.courseCanvasId),
+    ]);
+    if (courseDoc === null) return null;
+    const book = await buildGradebook(ctx, userId, courseDoc, pref, compact);
+    return summarizeBookToRow(args.courseCanvasId, book);
+  },
+});
+
 /**
- * The gradebook of every active course, keyed by course. The client groups
- * them by term with `useCourses()` and summarises each with
- * convex/lib/grades.ts. Past courses are not here: the ledger folds them to
- * the final letter that `courses.list` already carries, so a fourth-year
- * student's subscription does not re-read every assignment ever graded.
+ * Compact grade summary for every active course — reads 1 small doc per
+ * active course from `courseGradeSummaries` instead of scanning every
+ * assignment across all courses.
  */
 export const index = query({
   args: {},
-  handler: async (ctx): Promise<Array<{ courseCanvasId: number; book: Gradebook }>> => {
+  handler: async (ctx): Promise<GradeSummaryRow[]> => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
     const userId = identity.subject;
     const compact = await compactListsEnabled(ctx);
-    const [courses, prefs] = await Promise.all([
+    const [summaries, courses] = await Promise.all([
+      ctx.db
+        .query("courseGradeSummaries")
+        .withIndex("by_user_active", (q) =>
+          q.eq("userId", userId).eq("active", true),
+        )
+        .collect(),
       ctx.db
         .query(compact ? "courseSummaries" : "courses")
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .collect(),
-      ctx.db
-        .query("coursePrefs")
-        .withIndex("by_user_course", (q) => q.eq("userId", userId))
-        .collect(),
     ]);
-    const prefByCourse = new Map(prefs.map((p) => [p.courseCanvasId, p]));
+
     const activeCourses = courses.filter((c) => c.enrollmentState !== "completed");
-    return await Promise.all(
-      activeCourses.map(async (courseDoc) => ({
-        courseCanvasId: courseDoc.canvasId,
-        book: await buildGradebook(
+    const summaryByCourse = new Map(summaries.map((s) => [s.courseCanvasId, s]));
+    const rows: GradeSummaryRow[] = [];
+    const missingCourses: typeof activeCourses = [];
+
+    for (const courseDoc of activeCourses) {
+      const cached = summaryByCourse.get(courseDoc.canvasId);
+      if (cached !== undefined) {
+        rows.push({
+          courseCanvasId: cached.courseCanvasId,
+          course: cached.course,
+          weighted: cached.weighted,
+          usesWeights: cached.usesWeights,
+          weightedGroupCount: cached.weightedGroupCount,
+          coverage: cached.coverage,
+          pointsSettled: cached.pointsSettled,
+          pointsTotal: cached.pointsTotal,
+          pointsRemaining: cached.pointsRemaining,
+          gradedCount: cached.gradedCount,
+          assignmentCount: cached.assignmentCount,
+          heaviestGroup: cached.heaviestGroup,
+          groupWeights: cached.groupWeights,
+          latestPosted: cached.latestPosted,
+        });
+      } else {
+        missingCourses.push(courseDoc);
+      }
+    }
+
+    if (missingCourses.length === 0) return rows;
+
+    const prefs = await ctx.db
+      .query("coursePrefs")
+      .withIndex("by_user_course", (q) => q.eq("userId", userId))
+      .collect();
+    const prefByCourse = new Map(prefs.map((p) => [p.courseCanvasId, p]));
+    const fallbackRows = await Promise.all(
+      missingCourses.map(async (courseDoc) => {
+        const book = await buildGradebook(
           ctx,
           userId,
           courseDoc,
           prefByCourse.get(courseDoc.canvasId),
           compact,
-        ),
-      })),
+        );
+        return summarizeBookToRow(courseDoc.canvasId, book);
+      }),
     );
+    return [...rows, ...fallbackRows];
   },
 });
 
@@ -267,6 +448,7 @@ export const setCutoffs = mutation({
     else if (gradeCutoffs !== undefined) {
       await ctx.db.insert("coursePrefs", { userId, courseCanvasId: args.courseCanvasId, gradeCutoffs });
     }
+    await patchCourseGradeCutoffs(ctx, userId, args.courseCanvasId, gradeCutoffs);
     return null;
   },
 });

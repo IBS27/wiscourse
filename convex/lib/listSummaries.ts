@@ -13,10 +13,93 @@ export function isListSource(table: TableNames): table is ListSource {
   return table in summaryTables;
 }
 
+/**
+ * Single-pass HTML-to-excerpt scanner that stops immediately at 320 emitted
+ * characters instead of running 4 global regexes across the entire HTML body.
+ */
 export function announcementExcerpt(html: string | undefined): string | undefined {
-  const text = html?.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
-  return text ? text.slice(0, 320) : undefined;
+  if (!html) return undefined;
+  const len = html.length;
+  let out = "";
+  let prevSpace = true;
+  let i = 0;
+
+  while (i < len && out.length < 320) {
+    const c = html.charCodeAt(i);
+    if (c === 60) {
+      // '<' — skip tag and treat as whitespace separator
+      const close = html.indexOf(">", i + 1);
+      if (close === -1) {
+        // Unclosed '<' — preserve rest as text
+        if (!prevSpace && out.length < 320) {
+          out += html[i];
+          prevSpace = false;
+        } else if (out.length < 320) {
+          out += html[i];
+          prevSpace = false;
+        }
+        i += 1;
+        continue;
+      }
+      if (!prevSpace && out.length > 0) prevSpace = true;
+      i = close + 1;
+      continue;
+    }
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 160) {
+      if (out.length > 0) prevSpace = true;
+      i += 1;
+      continue;
+    }
+    if (c === 38) {
+      // '&' — handle &nbsp; and &amp; cleanly
+      if (
+        i + 5 < len &&
+        html.charCodeAt(i + 1) === 110 &&
+        html.charCodeAt(i + 2) === 98 &&
+        html.charCodeAt(i + 3) === 115 &&
+        html.charCodeAt(i + 4) === 112 &&
+        html.charCodeAt(i + 5) === 59
+      ) {
+        if (out.length > 0) prevSpace = true;
+        i += 6;
+        continue;
+      }
+      if (
+        i + 4 < len &&
+        html.charCodeAt(i + 1) === 97 &&
+        html.charCodeAt(i + 2) === 109 &&
+        html.charCodeAt(i + 3) === 112 &&
+        html.charCodeAt(i + 4) === 59
+      ) {
+        if (prevSpace && out.length > 0) {
+          if (out.length + 1 >= 320) break;
+          out += " ";
+        }
+        out += "&";
+        prevSpace = false;
+        i += 5;
+        continue;
+      }
+    }
+    // Scan contiguous plain text run up to next '<', '&', or whitespace
+    const start = i;
+    i += 1;
+    while (i < len) {
+      const ch = html.charCodeAt(i);
+      if (ch === 60 || ch === 38 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 160) break;
+      i += 1;
+    }
+    if (prevSpace && out.length > 0) {
+      if (out.length >= 320) break;
+      out += " ";
+    }
+    const rem = 320 - out.length;
+    const runLen = i - start;
+    out += runLen <= rem ? html.slice(start, i) : html.slice(start, start + rem);
+    prevSpace = false;
+  }
+
+  return out.length > 0 ? out : undefined;
 }
 
 export function summarizeSource(table: ListSource, source: Doc<ListSource>) {

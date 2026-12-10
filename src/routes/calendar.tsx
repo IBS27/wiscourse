@@ -4,17 +4,24 @@
 // the URL so a link opens exactly what you were looking at.
 
 import { useDraft } from "@/lib/drafts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { CalendarToolbar, HintBar, type CalendarView } from "@/components/calendar/toolbar";
 import { WeekGrid } from "@/components/calendar/week-grid";
 import { MonthGrid } from "@/components/calendar/month-grid";
 import { DayView } from "@/components/calendar/day-view";
-import { EventDialog } from "@/components/calendar/event-dialog";
-import { MeetingsEditor } from "@/components/calendar/meetings-editor";
-import { SubscribeDialog } from "@/components/calendar/subscribe";
 import { useCalendarData } from "@/components/calendar/use-calendar";
+
+const LazyEventDialog = lazy(() =>
+  import("@/components/calendar/event-dialog").then((m) => ({ default: m.EventDialog })),
+);
+const LazyMeetingsEditor = lazy(() =>
+  import("@/components/calendar/meetings-editor").then((m) => ({ default: m.MeetingsEditor })),
+);
+const LazySubscribeDialog = lazy(() =>
+  import("@/components/calendar/subscribe").then((m) => ({ default: m.SubscribeDialog })),
+);
 import {
   monthDays,
   shiftMonth,
@@ -316,18 +323,30 @@ function Calendar() {
 
       <HintBar unit={view === "month" ? "month" : view === "week" ? "week" : "day"} zone={zone} />
 
-      <EventDialog
-        open={editingEvent !== null}
-        onOpenChange={(open) => !open && setEditingEvent(null)}
-        event={editingEvent === "new" || editingEvent === null ? undefined : editingEvent}
-        defaultDay={selected ?? anchor}
-      />
-      <MeetingsEditor
-        open={meetingsFor !== null}
-        onOpenChange={(open) => !open && setMeetingsFor(null)}
-        courseCanvasId={typeof meetingsFor === "number" ? meetingsFor : undefined}
-      />
-      <SubscribeDialog open={subscribing} onOpenChange={setSubscribing} />
+      {editingEvent !== null && (
+        <Suspense fallback={null}>
+          <LazyEventDialog
+            open
+            onOpenChange={(open) => !open && setEditingEvent(null)}
+            event={editingEvent === "new" ? undefined : editingEvent}
+            defaultDay={selected ?? anchor}
+          />
+        </Suspense>
+      )}
+      {meetingsFor !== null && (
+        <Suspense fallback={null}>
+          <LazyMeetingsEditor
+            open
+            onOpenChange={(open) => !open && setMeetingsFor(null)}
+            courseCanvasId={typeof meetingsFor === "number" ? meetingsFor : undefined}
+          />
+        </Suspense>
+      )}
+      {subscribing && (
+        <Suspense fallback={null}>
+          <LazySubscribeDialog open onOpenChange={setSubscribing} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -77,8 +77,10 @@ export function buildTree(folders: FolderDoc[], files: FileDoc[]): FolderTree {
  * Folders Canvas' course builder makes for embedded images ("mod8images",
  * "mod_24_images", "course_image"), not ones a person named for students.
  */
+const ASSET_FOLDER_RE = /^(mod.*|.*[_-])?images?$/i;
+
 export function isAssetFolder(name: string): boolean {
-  return /^(mod.*|.*[_-])?images?$/i.test(name.trim());
+  return ASSET_FOLDER_RE.test(name.trim());
 }
 
 /** Children split into the named folders and the image-asset ones, order kept. */
@@ -109,10 +111,11 @@ export function folderPath(
   const path: FolderNode[] = [];
   let node = folderCanvasId === undefined ? undefined : tree.byId.get(folderCanvasId);
   while (node !== undefined) {
-    path.unshift(node);
+    path.push(node);
     const parentId = node.folder.parentFolderCanvasId;
     node = parentId === undefined ? undefined : tree.byId.get(parentId);
   }
+  path.reverse();
   return path;
 }
 
@@ -132,7 +135,28 @@ export function fileAddedAt(file: FileDoc): number {
   return file.updatedAt ?? file.modifiedAt ?? file._creationTime;
 }
 
-/** Newest first, across the whole course. */
+/** Newest first, across the whole course (O(N * K) top-K selection). */
 export function recentFiles(tree: FolderTree, limit: number): FileDoc[] {
-  return [...tree.files].sort((a, b) => fileAddedAt(b) - fileAddedAt(a)).slice(0, limit);
+  if (limit <= 0) return [];
+  const files = tree.files;
+  if (files.length <= limit) {
+    return [...files].sort((a, b) => fileAddedAt(b) - fileAddedAt(a));
+  }
+  const top: FileDoc[] = [];
+  const topTimes: number[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const t = fileAddedAt(f);
+    if (top.length < limit || t > topTimes[top.length - 1]) {
+      let pos = top.length;
+      while (pos > 0 && t > topTimes[pos - 1]) pos--;
+      top.splice(pos, 0, f);
+      topTimes.splice(pos, 0, t);
+      if (top.length > limit) {
+        top.pop();
+        topTimes.pop();
+      }
+    }
+  }
+  return top;
 }
