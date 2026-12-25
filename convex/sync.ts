@@ -26,6 +26,8 @@
 // - Crons must not loop over users: overlapping cron runs are skipped, so
 //   a slow loop silently drops cycles. Crons call a dispatcher mutation
 //   that fans out one Workpool job per user.
+// - The tripwire dispatcher runs when someone is due, not on a fixed period:
+//   see the wake rule in syncSchedule.ts.
 // - Fan-out happens in MUTATIONS (exactly-once, atomic); actions only talk
 //   to Canvas. Actions are at-most-once, so the Workpool retries them.
 // - One CanvasClient per user per job, strictly sequential requests —
@@ -47,7 +49,7 @@ import {
   type CanvasSession,
   type CredentialIdentity,
 } from "./credentials";
-import { ensureSyncSchedule } from "./syncSchedule";
+import { ensureSyncSchedules, scheduleTripwire } from "./syncSchedule";
 import { DISPATCH_TICK_MS, nextTripwireAt } from "./lib/syncCadence";
 import {
   CanvasAuthError,
@@ -92,6 +94,10 @@ export const syncPool = new Workpool(components.syncWorkpool, {
 // Bounds one dispatcher transaction; a full batch continues immediately.
 const TRIPWIRE_BATCH = 100;
 
+/**
+ * Probes every due user and schedules the wake for their next probe. With
+ * nobody due it schedules nothing, so duplicate wakes die out.
+ */
 export const dispatchTripwire = internalMutation({
   args: {},
   returns: v.null(),
@@ -110,6 +116,7 @@ export const dispatchTripwire = internalMutation({
           .unique(),
       ),
     );
+    const nextDueAts: number[] = [];
     await Promise.all(
       due.map(async (row, i) => {
         if (credentials[i]?.status !== "active") {
@@ -117,17 +124,17 @@ export const dispatchTripwire = internalMutation({
           return;
         }
         const active = row.activeUntil !== undefined && row.activeUntil > now;
+        const dueAt = nextTripwireAt(now, active);
+        nextDueAts.push(dueAt);
         await Promise.all([
-          ctx.db.patch(row._id, {
-            dueAt: nextTripwireAt(now, active),
-            lastDispatchedAt: now,
-          }),
+          ctx.db.patch(row._id, { dueAt, lastDispatchedAt: now }),
           syncPool.enqueueAction(ctx, internal.sync.tripwireUser, {
             userId: row.userId,
           }),
         ]);
       }),
     );
+    await scheduleTripwire(ctx, nextDueAts);
     if (due.length === TRIPWIRE_BATCH) {
       await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, {});
     }
@@ -144,15 +151,13 @@ export const dispatchFullSync = internalMutation({
       .query("canvasCredentials")
       .withIndex("by_status", (q) => q.eq("status", "active"))
       .paginate({ cursor: args.cursor ?? null, numItems: TRIPWIRE_BATCH });
-    const dueAt = Date.now() + DISPATCH_TICK_MS;
+    const userIds = batch.page.map((credential) => credential.userId);
+    // Self-healing: an account missing from the tripwire queue rejoins it.
+    await ensureSyncSchedules(ctx, userIds, Date.now() + DISPATCH_TICK_MS);
     await Promise.all(
-      batch.page.map(async (credential) => {
-        // Self-healing: an account missing from the tripwire queue rejoins it.
-        await ensureSyncSchedule(ctx, credential.userId, { dueAt });
-        await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, {
-          userId: credential.userId,
-        });
-      }),
+      userIds.map((userId) =>
+        syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, { userId }),
+      ),
     );
     if (!batch.isDone) {
       await ctx.scheduler.runAfter(0, internal.sync.dispatchFullSync, {

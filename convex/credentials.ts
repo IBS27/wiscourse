@@ -20,7 +20,7 @@ import { requireUserId } from "./lib/auth";
 import { decryptSecret, encryptSecret } from "./lib/crypto";
 import { CanvasClient } from "./canvas/client";
 import type { CanvasUser } from "./canvas/types";
-import { ensureSyncSchedule, removeSyncSchedule } from "./syncSchedule";
+import { ensureSyncSchedules, removeSyncSchedule } from "./syncSchedule";
 import { DISPATCH_TICK_MS } from "./lib/syncCadence";
 
 const DEFAULT_INSTANCE = "canvas.wisc.edu";
@@ -98,7 +98,7 @@ export const save = internalMutation({
       await ctx.db.insert("syncState", { userId: args.userId, status: "idle" });
     }
     // The caller enqueues a full sync now; the tripwire starts a tick later.
-    await ensureSyncSchedule(ctx, args.userId, { dueAt: Date.now() + DISPATCH_TICK_MS });
+    await ensureSyncSchedules(ctx, [args.userId], Date.now() + DISPATCH_TICK_MS);
     return null;
   },
 });

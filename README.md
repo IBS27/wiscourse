@@ -21,9 +21,10 @@ Convex, so every screen loads instantly and updates live.
   developer key) plugs in behind the same interface.
 - Canvas tokens are AES-GCM encrypted at rest and never leave the server.
 - Two-tier sync (`convex/sync.ts`): a tiny activity-stream "tripwire" poll
-  every 5 minutes; a real delta sync (submitted_since / graded_since) only
-  when it changes; a full sync nightly. Crons dispatch, a Workpool fans
-  out one job per user with retries.
+  every 2 minutes while the app is in use, otherwise every 14; a real delta
+  sync (submitted_since / graded_since) only when it changes; a full sync
+  nightly. The dispatcher runs only when a user is due, with a sparse cron as
+  backup, and a Workpool fans out one job per user with retries.
 - Full content sync fetches the front page, fills missing page bodies, and
   follows same-course page/file links from modules, pages, and syllabus HTML.
   A denied listing is not treated as an authoritative empty snapshot.
