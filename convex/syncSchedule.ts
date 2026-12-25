@@ -2,10 +2,11 @@
 // one syncSchedule row. The dispatcher cron reads only rows that are due, so
 // its cost follows the users it probes, not the users who exist. Client
 // heartbeats mark a user active: probes then run every two minutes instead of
-// fifteen, and a return from idle moves the next probe up to the next tick.
+// fifteen, and a return from idle probes at once instead of on the next tick.
 
 import { v } from "convex/values";
 import { internalMutation, mutation, type MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { requireUserId } from "./lib/auth";
 import {
   ACTIVE_WINDOW_MS,
@@ -40,6 +41,18 @@ export async function removeSyncSchedule(ctx: MutationCtx, userId: string): Prom
   if (row !== null) await ctx.db.delete(row._id);
 }
 
+/**
+ * Runs the dispatcher now instead of on the next cron tick, up to
+ * DISPATCH_TICK_MS away. It probes only rows that are due and moves their
+ * `dueAt` on in the same transaction, so a cron tick landing with it finds
+ * nothing left to probe. An off-cycle dispatch shifts the phase of `dueAt`
+ * against the cron ticks, which is harmless: the next probe waits for the
+ * tick after its due time as usual, and that dispatch re-centres the phase.
+ */
+async function dispatchNow(ctx: MutationCtx): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, {});
+}
+
 /** Sent by an open, in-use client at most every HEARTBEAT_MS. */
 export const heartbeat = mutation({
   args: {},
@@ -57,6 +70,7 @@ export const heartbeat = mutation({
         .unique();
       if (credential?.status === "active") {
         await ctx.db.insert("syncSchedule", { userId, dueAt: now, activeUntil });
+        await dispatchNow(ctx);
       }
       return null;
     }
@@ -66,9 +80,12 @@ export const heartbeat = mutation({
       await ctx.db.patch(row._id, { activeUntil });
       return null;
     }
-    // Back from idle: probe on the next tick, unless one ran moments ago.
+    // Back from idle: probe now, unless one ran moments ago. Reached at most
+    // once per lapse of the active window, so a client cannot spam Canvas.
     const promoted = Math.max(now, nextTripwireAt(row.lastDispatchedAt ?? 0, true));
-    await ctx.db.patch(row._id, { activeUntil, dueAt: Math.min(row.dueAt, promoted) });
+    const dueAt = Math.min(row.dueAt, promoted);
+    await ctx.db.patch(row._id, { activeUntil, dueAt });
+    if (dueAt <= now) await dispatchNow(ctx);
     return null;
   },
 });

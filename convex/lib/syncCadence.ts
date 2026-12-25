@@ -18,7 +18,7 @@ export const HEARTBEAT_DEDUPE_MS = MINUTE_MS;
 /**
  * With no sync for this long, and none running, the client reports sync as
  * delayed. An idle probe can be this old when the app opens, until the
- * promoted probe lands a tick or two later.
+ * probe sent on return lands.
  */
 export const SYNC_DELAYED_MS = IDLE_TRIPWIRE_MS + 2 * DISPATCH_TICK_MS + MINUTE_MS;
 
