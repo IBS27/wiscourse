@@ -1,7 +1,8 @@
 // Three-tier Canvas sync.
 //
 // Tier 1 (tripwire, every 2 min while the user has the app open, else every
-// 15 min; see syncSchedule.ts): GET /users/self/activity_stream/summary — a
+// 15 min, slowing to hourly and then six-hourly for users who have stopped
+// opening it; see syncSchedule.ts): GET /users/self/activity_stream/summary — a
 // tiny payload. Only when it changes do we run a delta sync.
 // Tier 2 (delta): the cheap, frequently-changing slice. Per course, two
 // filtered submission calls (submitted_since / graded_since) plus recently
@@ -126,10 +127,9 @@ export const dispatchTripwire = internalMutation({
           await ctx.db.delete(row._id);
           return;
         }
-        const active = row.activeUntil !== undefined && row.activeUntil > now;
         await Promise.all([
           ctx.db.patch(row._id, {
-            dueAt: nextTripwireAt(now, active),
+            dueAt: nextTripwireAt(now, row.activeUntil ?? row._creationTime),
             lastDispatchedAt: now,
           }),
           syncPool.enqueueAction(ctx, internal.sync.tripwireUser, {

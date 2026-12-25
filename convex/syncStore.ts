@@ -194,7 +194,16 @@ export const recordSyncResult = internalMutation({
       lastError: undefined,
       rateLimitRemaining: args.rateLimitRemaining,
     };
-    if (args.kind === "tripwire") patch.lastTripwireAt = now;
+    if (args.kind === "tripwire") {
+      patch.lastTripwireAt = now;
+      // The cadence this probe was dispatched on, for the client's "sync
+      // delayed" threshold. Written with the probe, so it costs no extra write.
+      const schedule = await ctx.db
+        .query("syncSchedule")
+        .withIndex("by_user", (q) => q.eq("userId", args.userId))
+        .unique();
+      if (schedule) patch.scheduleActiveUntil = schedule.activeUntil ?? schedule._creationTime;
+    }
     if (args.kind === "delta") patch.lastDeltaSyncAt = now;
     if (args.kind === "full") {
       patch.lastFullSyncAt = now;
