@@ -18,27 +18,47 @@ import { isOverdue } from "@/lib/agenda";
 import { courseStyle, useCourses } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-export const AgendaItem = memo(function AgendaItem({
-  item,
-  first,
-  todayKey,
-  now,
-  compact = false,
-  hideCourse = false,
-}: {
+interface RowProps {
   item: TodoItem;
   first?: boolean;
   todayKey: string;
-  now: number;
   compact?: boolean;
   /** Inside a course page the course tag would only repeat the page. */
   hideCourse?: boolean;
-}) {
+}
+
+/**
+ * The clock ticks every minute, but all a row takes from it is how late it
+ * is. That text is worked out here and handed down, so a row re-renders when
+ * its own text changes and not on every tick.
+ */
+export const AgendaItem = memo(function AgendaItem({ now, ...row }: RowProps & { now: number }) {
+  const { dueAt } = row.item;
+  const overdue = dueAt !== undefined && isOverdue(row.item, now);
+  return (
+    <AgendaRow
+      {...row}
+      late={overdue ? formatLate(dueAt, now) : undefined}
+      lateShort={overdue ? formatLateShort(dueAt, now) : undefined}
+    />
+  );
+});
+
+/** The row itself. It never sees the clock: `late` is set once the item is overdue. */
+const AgendaRow = memo(function AgendaRow({
+  item,
+  first,
+  todayKey,
+  compact = false,
+  hideCourse = false,
+  late,
+  lateShort,
+}: RowProps & { late?: string; lateShort?: string }) {
   const { label, color } = useCourses();
   const setDone = useMutation(api.todos.setDone);
   const done = item.doneAt !== undefined;
   const code = label(item.courseCanvasId);
-  const overdue = isOverdue(item, now);
+  const overdue = late !== undefined;
   const subDone = item.subtasks.filter((s) => s.done).length;
 
   const meta: ReactNode[] = [];
@@ -52,7 +72,7 @@ export const AgendaItem = memo(function AgendaItem({
     meta.push(<span key="done">Done {formatTime(item.doneAt)}</span>);
   } else if (item.dueAt !== undefined) {
     if (compact && overdue) {
-      meta.push(<span key="due" className="text-red">{formatLate(item.dueAt, now)}</span>);
+      meta.push(<span key="due" className="text-red">{late}</span>);
     } else {
       // Lateness reads next to the title it belongs to, before the due date
       // (which may truncate on a phone), not at the far edge of the row.
@@ -60,8 +80,8 @@ export const AgendaItem = memo(function AgendaItem({
         meta.push(
           <span key="late" className="flex items-center gap-1 font-medium text-red">
             <Clock className="size-[12px]" aria-hidden />
-            <span className="sm:hidden">{formatLateShort(item.dueAt, now)}</span>
-            <span className="max-sm:hidden">{formatLate(item.dueAt, now)}</span>
+            <span className="sm:hidden">{lateShort}</span>
+            <span className="max-sm:hidden">{late}</span>
           </span>,
         );
       }

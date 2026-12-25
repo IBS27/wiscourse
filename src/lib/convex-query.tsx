@@ -26,6 +26,7 @@ import {
 } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
 import { QuerySnapshotStore, snapshotKeyFor } from "./query-snapshots";
+import { shareStructure } from "./structural-share";
 
 const DEFAULT_EXPIRATION_MS = 5 * 60_000;
 const DEFAULT_MAX_IDLE = 200;
@@ -200,6 +201,7 @@ export function ConvexQueryCacheProvider({
  * Drop-in replacement for `convex/react`'s `useQuery` that keeps live
  * subscriptions warm across route/tab switches and hydrates immediately from
  * per-owner SWR snapshots on reload while live subscriptions connect.
+ * Unchanged parts of a result keep their object identity between results.
  */
 export function useQuery<Query extends FunctionReference<"query">>(
   query: Query,
@@ -232,8 +234,28 @@ export function useQuery<Query extends FunctionReference<"query">>(
     }
   }, [live, registry, snapKey]);
 
-  if (live !== undefined || skip) return live;
-  return registry?.getSnapshot<FunctionReturnType<Query>>(snapKey);
+  const value: FunctionReturnType<Query> | undefined =
+    live !== undefined || skip ? live : registry?.getSnapshot<FunctionReturnType<Query>>(snapKey);
+  return useSharedStructure(value);
+}
+
+/**
+ * Convex delivers every result as a new object graph, even when one row in a
+ * long list changed or nothing did (a reconnect, a cached snapshot giving way
+ * to the live result). This hands back the previous result's objects wherever
+ * the new one is deep-equal, so memoised rows re-render only if they changed.
+ */
+function useSharedStructure<T>(value: T | undefined): T | undefined {
+  const last = useRef<{ raw: T; shared: T } | null>(null);
+  if (value === undefined) return undefined;
+  // The ref is a cache, not state: whatever an earlier (even abandoned) render
+  // left in it, the value returned is deep-equal to `value`.
+  /* eslint-disable react-hooks/refs */
+  if (last.current === null || last.current.raw !== value) {
+    last.current = { raw: value, shared: shareStructure(last.current?.shared, value) };
+  }
+  return last.current.shared;
+  /* eslint-enable react-hooks/refs */
 }
 
 /**
