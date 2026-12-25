@@ -805,6 +805,8 @@ export default defineSchema({
     lastFullSyncAt: v.optional(v.number()),
     syncLeaseStartedAt: v.optional(v.number()),
     syncFullRequested: v.optional(v.boolean()),
+    // Submissions that found the lease taken; its release sends them at once.
+    leaseWaiters: v.optional(v.array(v.id("submissionOutbox"))),
     rateLimitRemaining: v.optional(v.number()),
     status: v.union(v.literal("idle"), v.literal("syncing"), v.literal("error")),
     lastError: v.optional(v.string()),

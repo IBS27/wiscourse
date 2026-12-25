@@ -261,6 +261,44 @@ it("keeps one Canvas request in flight per user across submissions and sync", as
   expect(canvas.peakInFlight()).toBe(2);
 });
 
+it("sends waiting submissions as soon as a sync releases Canvas, and keeps retry delays", async () => {
+  const { t, row, drain, text } = await setup();
+  const lease = (await t.mutation(internal.syncStore.claimSync, { userId, full: false }))!;
+  const started = Date.now();
+  const first = await text("first");
+  const second = await text("second", reflection);
+  await until(async () => (await row(second))?.nextAttemptAt !== undefined && (await row(first))?.nextAttemptAt !== undefined);
+  // Dismissed while it waits: the release must leave it alone.
+  await t.run((ctx) => ctx.db.patch(second, { dismissed: true }));
+  await t.mutation(internal.syncStore.releaseSync, { userId, lease });
+  await until(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+    return (await row(first))?.status === "submitted";
+  });
+  expect(Date.now() - started).toBeLessThan(BUSY_RETRY_MS);
+  expect(await row(second)).toMatchObject({ status: "queued", attempt: 0 });
+  await drain();
+  expect(posts()).toHaveLength(1);
+});
+
+it("waits its full retry delay after taking over a lease whose holder died", async () => {
+  const { t, row, text } = await setup();
+  await t.mutation(internal.syncStore.claimSync, { userId, full: false });
+  const id = await text("k");
+  await until(async () => (await row(id))?.nextAttemptAt !== undefined);
+  const syncState = () => t.run((ctx) => ctx.db.query("syncState").withIndex("by_user", (q) => q.eq("userId", userId)).unique());
+  expect((await syncState())?.leaseWaiters).toEqual([id]);
+  await t.run(async (ctx) => {
+    const state = await ctx.db.query("syncState").withIndex("by_user", (q) => q.eq("userId", userId)).unique();
+    await ctx.db.patch(state!._id, { syncLeaseStartedAt: 0 });
+  });
+  canvas.fail("check", "serverError");
+  await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS);
+  await until(async () => (await row(id))?.attempt === 1 && (await row(id))?.status === "queued");
+  expect((await syncState())?.leaseWaiters).toBeUndefined();
+  expect((await row(id))!.nextAttemptAt).toBeGreaterThan(Date.now());
+});
+
 it("uploads files without leaking the Canvas token to the upload host and confirms only on Canvas", async () => {
   const { t, student, row, drain, upload, credential } = await setup();
   const a = await upload(student, new Blob(["%PDF-1 a"], { type: "application/pdf" }));
