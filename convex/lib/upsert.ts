@@ -360,8 +360,9 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
 
   const finalTasks: Array<Promise<unknown>> = [];
   if (manifestDirty && manifestEntries !== undefined && manifestCourseId !== undefined) {
-    // Only write manifest if something actually changed or it is being created on a non-empty initial write.
-    if (manifestDocs !== null || changedCanvasIds.length > 0 || deleted.length > 0) {
+    // A seeded manifest is saved even when no row changed, or every replay would
+    // rescan the full rows. Only a course that is and was empty gets none.
+    if (manifestDocs !== null || manifestEntries.size > 0 || deleted.length > 0) {
       finalTasks.push(
         saveSyncManifest(ctx, manifestDocs ?? [], userId, table, manifestCourseId, manifestEntries),
       );

@@ -8,7 +8,7 @@
 
 import { touchInterpretation } from "./lib/interpretationRevision";
 import { v, type Infer } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { completionRequirement, moduleItemType, moduleState } from "./schema";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { upsertByCanvasId } from "./lib/upsert";
@@ -215,6 +215,39 @@ export const upsertFiles = internalMutation({
   },
 });
 
+const SUMMARY_READ_BUDGET_BYTES = 8 * 1024 * 1024;
+const SUMMARY_QUERY_BUDGET = 2000;
+
+/**
+ * Reads only the pages without a summary, a few at a time. Stops at half the
+ * transaction limits; the next prune picks up the rest.
+ */
+async function createMissingPageSummaries(
+  ctx: MutationCtx,
+  userId: string,
+  pageIds: Iterable<number>,
+  summarized: ReadonlySet<number>,
+): Promise<number> {
+  const missing = [...pageIds].filter((id) => !summarized.has(id));
+  let created = 0;
+  for (let i = 0; i < missing.length; i += 4) {
+    const { bytesRead, databaseQueries } = await ctx.meta.getTransactionMetrics();
+    if (bytesRead.used > SUMMARY_READ_BUDGET_BYTES || databaseQueries.used > SUMMARY_QUERY_BUDGET) break;
+    await Promise.all(
+      missing.slice(i, i + 4).map(async (canvasId) => {
+        const page = await ctx.db
+          .query("pages")
+          .withIndex("by_user_canvasId", (q) => q.eq("userId", userId).eq("canvasId", canvasId))
+          .unique();
+        if (page === null) return;
+        await syncPageSummary(ctx, page);
+        created++;
+      }),
+    );
+  }
+  return created;
+}
+
 // These finish a paged content fetch without sending all HTML in one mutation.
 export const prunePages = internalMutation({
   args: {
@@ -274,7 +307,14 @@ export const prunePages = internalMutation({
             q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId),
           )
           .collect();
-        if (summaries.length === manifest.entries.size) {
+        // Unchanged legacy pages were never rewritten, so they have no summary yet.
+        const created = await createMissingPageSummaries(
+          ctx,
+          args.userId,
+          manifest.entries.keys(),
+          new Set(summaries.map((summary) => summary.canvasId)),
+        );
+        if (summaries.length + created === manifest.entries.size) {
           await markCoursePagesSummarized(ctx, args.userId, args.courseCanvasId);
         }
       }
