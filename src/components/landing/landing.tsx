@@ -1,3 +1,4 @@
+import "@/assets/inter/inter-display.css";
 import "./landing.css";
 import {
   useCallback, useEffect, useRef, useState, useSyncExternalStore,
