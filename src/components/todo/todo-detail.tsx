@@ -20,6 +20,7 @@ import { CourseTag } from "@/components/app/bits";
 import { Button } from "@/components/ui/button";
 import { SubmissionPanel } from "@/components/todo/submission-panel";
 import { IMAGE_FRAME } from "@/lib/prose";
+import { useRemoveSubtask, useSetDone, useSetPlannedDay, useSetSubtaskDone } from "@/lib/optimistic-todos";
 import { refOf } from "@/lib/todo-ref";
 import {
   addDays,
@@ -43,12 +44,12 @@ export function TodoDetail({ item }: { item: TodoItem }) {
   const navigate = useNavigate();
   const ref = refOf(item);
 
-  const setDone = useMutation(api.todos.setDone);
-  const setPlannedDay = useMutation(api.todos.setPlannedDay);
+  const setDone = useSetDone();
+  const setPlannedDay = useSetPlannedDay();
   const setNotes = useMutation(api.todos.setNotes);
   const addSubtask = useMutation(api.todos.addSubtask);
-  const setSubtaskDone = useMutation(api.todos.setSubtaskDone);
-  const removeSubtask = useMutation(api.todos.removeSubtask);
+  const setSubtaskDone = useSetSubtaskDone();
+  const removeSubtask = useRemoveSubtask();
   const updateLocal = useMutation(api.todos.updateLocal);
   const deleteLocal = useMutation(api.todos.deleteLocal);
 
