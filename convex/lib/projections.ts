@@ -682,6 +682,15 @@ export async function rebuildCourseInboxSnapshot(
 // ---------------------------------------------------------------------------
 // 1-doc Inbox Seen State (discussion, assignment, grade, assignmentChange)
 
+// A repeat view only moves `seenAt`. `inbox.feed` never reads it (only ids and
+// versions); it orders this document's own pruning. So a re-open refreshes it
+// at most daily instead of rewriting the document, and re-running the feed,
+// on every open. The stored value then trails the real last view by under a
+// day, well inside the 45-day retention (the feed's windows are 30 days).
+const INBOX_SEEN_REFRESH_MS = DAY_MS;
+const seenAtIsStale = (prev: { seenAt: number }, seenAt: number) =>
+  seenAt - prev.seenAt >= INBOX_SEEN_REFRESH_MS;
+
 const INBOX_SEEN_KINDS = new Set(["discussion", "assignment", "grade", "assignmentChange"]);
 
 export function isInboxSeenKind(kind: string): kind is "discussion" | "assignment" | "grade" | "assignmentChange" {
@@ -808,7 +817,7 @@ export async function syncInboxSeenEntries(
         if (discussion.delete(u.canvasId)) changed = true;
       } else {
         const prev = discussion.get(u.canvasId);
-        if (!prev || prev.seenAt !== u.seenAt) {
+        if (!prev || seenAtIsStale(prev, u.seenAt)) {
           discussion.set(u.canvasId, { id: u.canvasId, seenAt: u.seenAt });
           changed = true;
         }
@@ -825,7 +834,7 @@ export async function syncInboxSeenEntries(
       } else {
         const prev = assignment.get(u.canvasId);
         const nextVersion = u.seenVersion ?? prev?.seenVersion;
-        if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== nextVersion) {
+        if (!prev || seenAtIsStale(prev, u.seenAt) || prev.seenVersion !== nextVersion) {
           assignment.set(u.canvasId, {
             id: u.canvasId,
             seenAt: u.seenAt,
@@ -839,7 +848,7 @@ export async function syncInboxSeenEntries(
         if (grade.delete(u.canvasId)) changed = true;
       } else {
         const prev = grade.get(u.canvasId);
-        if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== u.seenVersion) {
+        if (!prev || seenAtIsStale(prev, u.seenAt) || prev.seenVersion !== u.seenVersion) {
           grade.set(u.canvasId, {
             id: u.canvasId,
             seenAt: u.seenAt,
@@ -856,7 +865,7 @@ export async function syncInboxSeenEntries(
         const nextVersion = String(
           Math.max(Number(prev?.seenVersion ?? 0), Number(u.seenVersion ?? 0)),
         );
-        if (!prev || prev.seenAt !== u.seenAt || prev.seenVersion !== nextVersion) {
+        if (!prev || seenAtIsStale(prev, u.seenAt) || prev.seenVersion !== nextVersion) {
           assignmentChange.set(u.canvasId, {
             id: u.canvasId,
             seenAt: u.seenAt,
