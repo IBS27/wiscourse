@@ -86,6 +86,14 @@ export const syncPool = new Workpool(components.syncWorkpool, {
   defaultRetryBehavior: { maxAttempts: 3, initialBackoffMs: 2000, base: 2 },
 });
 
+/**
+ * Retries for the nightly sync, which nobody is waiting on. With the pool's
+ * 2 s backoff, all three attempts of the 2026-09-14 run repeated the full
+ * sync inside one ten-minute slow spell and failed. Waiting about 5 and then
+ * 15 minutes lets a slow deployment recover before the work is repeated.
+ */
+export const NIGHTLY_RETRY = { maxAttempts: 3, initialBackoffMs: 5 * 60_000, base: 3 };
+
 // ---------------------------------------------------------------------------
 // Dispatch
 
@@ -151,7 +159,7 @@ export const dispatchFullSync = internalMutation({
         await ensureSyncSchedule(ctx, credential.userId, { dueAt });
         await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, {
           userId: credential.userId,
-        });
+        }, { retry: NIGHTLY_RETRY });
       }),
     );
     if (!batch.isDone) {
