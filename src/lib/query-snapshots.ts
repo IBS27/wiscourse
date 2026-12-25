@@ -12,6 +12,8 @@ const MAX_ENTRY_CHARS = 150_000;
 const MAX_TOTAL_CHARS = 512_000;
 const FLUSH_DELAY_MS = 1200;
 
+// Everything here can be on screen before the session is confirmed. Leave out
+// what a submission starts from (todos:get, submissions:panel).
 const ALLOWLIST = new Set([
   "courses:list",
   "todos:list",
@@ -65,6 +67,80 @@ export function snapshotKeyFor(
   return JSON.stringify([name, convexToJson(args as Record<string, Value>)]);
 }
 
+/** The unexpired entries stored under `storageKey`; empty for a missing or corrupt snapshot. */
+function readEntries(storage: Storage, storageKey: string): Map<string, StoredEntry> {
+  const entries = new Map<string, StoredEntry>();
+  try {
+    const raw = storage.getItem(storageKey);
+    if (!raw) return entries;
+    const parsed = JSON.parse(raw) as Partial<StoredEnvelope>;
+    if (parsed.v !== VERSION || !parsed.entries || typeof parsed.entries !== "object") return entries;
+    const cutoff = Date.now() - MAX_TTL_MS;
+    for (const [key, entry] of Object.entries(parsed.entries)) {
+      if (entry && typeof entry.at === "number" && entry.at >= cutoff && entry.data !== undefined) {
+        entries.set(key, entry);
+      }
+    }
+  } catch {
+    /* ignore corrupt snapshot */
+  }
+  return entries;
+}
+
+// Clerk's own record of a signed-out browser, readable before Clerk loads. It
+// also writes a copy named with a suffix of the publishable key. Another Clerk
+// app on this domain can set either; any zero skips the restore.
+const SIGNED_OUT_COOKIE = /(?:^|;\s*)__client_uat(?:_[^=;]+)?=0(?:;|$)/;
+
+/**
+ * The owner whose saved data may be shown before Clerk loads: the only one
+ * with a snapshot here, if any of it is unexpired and Clerk has not recorded a
+ * sign-out. A guess until Clerk reports.
+ */
+export function snapshotOwner(): string | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  try {
+    if (SIGNED_OUT_COOKIE.test(document.cookie)) return null;
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i))
+      .filter((k) => k !== null && k.startsWith(PREFIX)) as string[];
+    if (keys.length !== 1 || readEntries(storage, keys[0]).size === 0) return null;
+    return keys[0].slice(PREFIX.length) || null;
+  } catch {
+    return null;
+  }
+}
+
+const listeners = new Set<() => void>();
+
+/** Reports every wipe here, and every change another tab makes. */
+export function subscribeToSnapshots(notify: () => void): () => void {
+  listeners.add(notify);
+  window.addEventListener("storage", notify);
+  return () => {
+    listeners.delete(notify);
+    window.removeEventListener("storage", notify);
+  };
+}
+
+export function hasSnapshot(owner: string): boolean {
+  const storage = getStorage();
+  return storage !== null && `${PREFIX}${owner}` in storage;
+}
+
+// While a sign-out is in flight, the mounted app must not write its data back.
+let signingOut = false;
+
+/** Wipes every snapshot and saves none until the sign-out is confirmed or fails. */
+export function wipeForSignOut(): void {
+  forgetQuerySnapshots(null);
+  signingOut = true;
+}
+
+export function resumeSnapshots(): void {
+  signingOut = false;
+}
+
 /**
  * Removes every cached query snapshot belonging to another user (or all
  * snapshots when `owner === null`). Mirrors `forgetKeptDrafts`.
@@ -85,47 +161,51 @@ export function forgetQuerySnapshots(owner: string | null): void {
   } catch {
     /* ignore storage quota / privacy mode errors */
   }
+  for (const notify of listeners) notify();
 }
 
 export class QuerySnapshotStore {
   private readonly storageKey: string;
-  private readonly entries = new Map<string, StoredEntry>();
+  private entries = new Map<string, StoredEntry>();
   private readonly serializedLen = new Map<string, number>();
   private dirty = false;
-  private detached = false;
+  private detached = true;
+  private served = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private idleHandle: number | null = null;
   private readonly onPageHide = () => this.flushNow();
 
   constructor(owner: string) {
     this.storageKey = `${PREFIX}${owner}`;
-    this.hydrate();
+    this.attach();
+  }
+
+  /** Called per effect setup: StrictMode disposes of a store that stays in use. */
+  attach(): void {
+    if (!this.detached) return;
+    this.detached = false;
+    const storage = getStorage();
+    if (storage) this.entries = readEntries(storage, this.storageKey);
     if (typeof window !== "undefined") {
       window.addEventListener("pagehide", this.onPageHide);
     }
   }
 
-  private hydrate(): void {
-    const storage = getStorage();
-    if (!storage) return;
-    try {
-      const raw = storage.getItem(this.storageKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<StoredEnvelope>;
-      if (parsed.v !== VERSION || !parsed.entries || typeof parsed.entries !== "object") return;
-      const cutoff = Date.now() - MAX_TTL_MS;
-      for (const [key, entry] of Object.entries(parsed.entries)) {
-        if (entry && typeof entry.at === "number" && entry.at >= cutoff && entry.data !== undefined) {
-          this.entries.set(key, entry);
-        }
-      }
-    } catch {
-      /* ignore corrupt snapshot */
-    }
+  get<T>(key: string): T | undefined {
+    const entry = this.entries.get(key);
+    if (entry !== undefined) this.served = true;
+    return entry?.data as T | undefined;
   }
 
-  get<T>(key: string): T | undefined {
-    return this.entries.get(key)?.data as T | undefined;
+  /** Discards everything saved. False if none of it was ever shown. */
+  drop(): boolean {
+    if (!this.served) return false;
+    this.served = false;
+    this.entries.clear();
+    this.serializedLen.clear();
+    this.dirty = false;
+    forgetQuerySnapshots(null);
+    return true;
   }
 
   set(key: string, data: unknown): void {
@@ -160,7 +240,7 @@ export class QuerySnapshotStore {
   }
 
   flushNow(): void {
-    if (this.detached || !this.dirty) return;
+    if (this.detached || !this.dirty || signingOut) return;
     const storage = getStorage();
     if (!storage) return;
     this.dirty = false;

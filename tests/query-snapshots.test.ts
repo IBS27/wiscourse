@@ -3,6 +3,8 @@ import { describe, expect, it, beforeEach } from "vitest";
 import { api } from "../convex/_generated/api";
 import {
   forgetQuerySnapshots,
+  resumeSnapshots,
+  wipeForSignOut,
   QuerySnapshotStore,
   snapshotKeyFor,
 } from "../src/lib/query-snapshots";
@@ -37,6 +39,24 @@ describe("query snapshot cache isolation", () => {
     const afterSignOut = new QuerySnapshotStore("user-B");
     expect(afterSignOut.get(key)).toBeUndefined();
     afterSignOut.dispose();
+  });
+
+  it("keeps what a submission starts from out of saved data", () => {
+    expect(snapshotKeyFor(api.todos.get, { ref: "x" })).toBeNull();
+    expect(snapshotKeyFor(api.submissions.panel, { assignmentCanvasId: 1 })).toBeNull();
+  });
+
+  it("writes nothing back while a sign-out is in flight, and saves again if it fails", () => {
+    const store = new QuerySnapshotStore("user-A");
+    store.set(snapshotKeyFor(api.courses.list, {})!, [{ canvasId: 1 }]);
+    wipeForSignOut();
+    // Signing out navigates away while the app is still mounted.
+    window.dispatchEvent(new Event("pagehide"));
+    expect(window.localStorage.length).toBe(0);
+    resumeSnapshots();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(window.localStorage.length).toBe(1);
+    store.dispose();
   });
 
   it("normalizes time-bucketed now args so reloads hit cached lists", () => {

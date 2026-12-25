@@ -1,15 +1,15 @@
 import {
   createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef,
-  useState, type ReactNode,
+  useState, useSyncExternalStore, type ReactNode,
 } from "react";
 import { RedirectToTasks, SignInButton, useAuth, useClerk, useSession } from "@clerk/clerk-react";
-import { ConvexProviderWithAuth, type ConvexReactClient, useConvexAuth } from "convex/react";
+import { ConvexProviderWithAuth, useConvexAuth } from "convex/react";
 import { Button } from "@/components/ui/button";
 import { ConnectionBanner, type AuthNotice } from "@/components/app/connection-banner";
 import { AUTH_TIMEOUT, createGate, createLatest, createTokenFetcher, reportAuthEvent, type AuthFailure } from "@/lib/auth-recovery";
 import { OwnerConvexClient } from "@/lib/convex-client";
 import { ConvexQueryCacheProvider } from "@/lib/convex-query";
-import { forgetQuerySnapshots } from "@/lib/query-snapshots";
+import { forgetQuerySnapshots, hasSnapshot, resumeSnapshots, snapshotOwner, subscribeToSnapshots } from "@/lib/query-snapshots";
 import { DraftContext, DraftStore, forgetKeptDrafts } from "@/lib/drafts";
 import { OwnerSession } from "@/lib/owner-session";
 import { useSignOut } from "@/lib/sign-out";
@@ -18,6 +18,13 @@ import { useOnline } from "@/lib/online";
 const LazyLanding = lazy(() =>
   import("@/components/landing/landing").then((m) => ({ default: m.Landing })),
 );
+
+/**
+ * How long saved data may stay up with no answer from Clerk. Clerk gives its
+ * script 15 s before it calls the load failed; this leaves it time to then
+ * fetch the session. A later answer still opens the app.
+ */
+const RESTORE_LIMIT = 20_000;
 
 type TokenFetcher = ReturnType<typeof createTokenFetcher>;
 
@@ -30,11 +37,11 @@ const RecoveryContext = createContext<{
   reportFailure: (failure: AuthFailure | null) => void;
 } | null>(null);
 
-const createConvexClient = (url: string): ConvexReactClient => new OwnerConvexClient(url);
+const createConvexClient = (url: string) => new OwnerConvexClient(url);
 
 export function AuthProvider({ url, createClient = createConvexClient, children }: {
   url: string;
-  createClient?: (url: string) => ConvexReactClient;
+  createClient?: (url: string) => OwnerConvexClient;
   children: ReactNode;
 }) {
   const { isLoaded, isSignedIn, userId } = useAuth();
@@ -42,7 +49,8 @@ export function AuthProvider({ url, createClient = createConvexClient, children 
   const { status } = useClerk();
   const resolved = isLoaded && status !== "error" && !(status === "degraded" && !isSignedIn);
   const identity = isSignedIn ? userId ?? null : null;
-  const [lastOwner, setLastOwner] = useState<string | null>(identity);
+  // A reload starts in the gap described below, with the owner of the saved data.
+  const [lastOwner, setLastOwner] = useState<string | null>(() => identity ?? (resolved ? null : snapshotOwner()));
   // A temporary Clerk loading/error state that reports no user retains the
   // owner, with its client, queue and drafts. A confirmed logout, or any report
   // of a different user, even an unresolved one, disposes of them.
@@ -53,6 +61,7 @@ export function AuthProvider({ url, createClient = createConvexClient, children 
     if (resolved || identity !== null) {
       forgetKeptDrafts(identity);
       forgetQuerySnapshots(identity);
+      resumeSnapshots();
     }
   }, [resolved, identity]);
   if (owner) {
@@ -66,34 +75,44 @@ export function AuthProvider({ url, createClient = createConvexClient, children 
 function UserSession({ owner, url, createClient, children }: {
   owner: string;
   url: string;
-  createClient: (url: string) => ConvexReactClient;
+  createClient: (url: string) => OwnerConvexClient;
   children: ReactNode;
 }) {
-  const [client, setClient] = useState<ConvexReactClient | null>(null);
+  const [client, setClient] = useState<OwnerConvexClient | null>(null);
   const [drafts] = useState(() => new DraftStore(owner));
   useEffect(() => drafts.attach(), [drafts]);
   const { sessionId, orgId, orgRole } = useAuth();
   // A new session or organization restarts the backend session. A Clerk gap
   // reports no session at all; it keeps the last one, since remounting would
-  // clear this client's auth.
+  // clear this client's auth. Nor does the first report after a restore.
   const reportedSession = sessionId ? JSON.stringify([sessionId, orgId, orgRole]) : null;
-  const [sessionKey, setSessionKey] = useState(reportedSession ?? "");
-  if (reportedSession !== null && reportedSession !== sessionKey) setSessionKey(reportedSession);
+  const [session, setSession] = useState({ reported: reportedSession, key: 0 });
+  if (reportedSession !== null && reportedSession !== session.reported) {
+    setSession({ reported: reportedSession, key: session.reported === null ? session.key : session.key + 1 });
+  }
+  // Only a restore mounts an owner no session was reported for.
+  const [restored] = useState(reportedSession === null);
   useEffect(() => {
     // Allocate in the effect: StrictMode's discarded render must not own a socket.
     // Each setup gets a fresh client, including StrictMode's second setup.
     const next = createClient(url);
+    if (restored) next.holdUntilAuthenticated();
+    const warn = (event: BeforeUnloadEvent) => { if (next.hasHeldWrite()) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronizing an external client with its resource lifetime
     setClient(next);
     // React cleans parent effects before child subscriptions. Let the provider
     // clear auth and queries before closing this owner's now-detached client.
-    return () => { queueMicrotask(() => { void next.close(); }); };
-  }, [url, createClient]);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      queueMicrotask(() => { void next.close(); });
+    };
+  }, [url, createClient, restored]);
   if (!client) return <Loading />;
   return (
     <OwnerSession owner={owner}>
       <DraftContext value={drafts}>
-        <BackendSession key={sessionKey} owner={owner} client={client}>
+        <BackendSession key={session.key} owner={owner} client={client} restored={restored && session.key === 0}>
           {children}
         </BackendSession>
       </DraftContext>
@@ -101,7 +120,7 @@ function UserSession({ owner, url, createClient, children }: {
   );
 }
 
-function BackendSession({ owner, client, children }: { owner: string; client: ConvexReactClient; children: ReactNode }) {
+function BackendSession({ owner, client, restored, children }: { owner: string; client: OwnerConvexClient; restored: boolean; children: ReactNode }) {
   const [generation, setGeneration] = useState(0);
   const [failure, reportFailure] = useState<AuthFailure | null>(null);
   const fetcherRef = useRef<TokenFetcher | null>(null);
@@ -120,7 +139,7 @@ function BackendSession({ owner, client, children }: { owner: string; client: Co
   return (
     <RecoveryContext value={recovery}>
       <ConvexProviderWithAuth client={client} useAuth={useClerkAuth}>
-        <AuthBoundary>{children}</AuthBoundary>
+        <AuthBoundary restored={restored}>{children}</AuthBoundary>
       </ConvexProviderWithAuth>
     </RecoveryContext>
   );
@@ -172,15 +191,30 @@ function useClerkAuth() {
   }), [foreign, fetcher]);
 }
 
-function AuthBoundary({ children }: { children: ReactNode }) {
+function AuthBoundary({ restored, children }: { restored: boolean; children: ReactNode }) {
   const { isLoaded, isSignedIn } = useAuth();
   const { owner, failure } = useContext(RecoveryContext)!;
   const { status } = useClerk();
   const { isAuthenticated, isLoading, isRefreshing } = useConvexAuth();
   // A Clerk gap: no user reported, while the provider above keeps this owner.
   const gap = !isLoaded || status === "error" || !isSignedIn;
+  // Until the first handshake settles, a restored session shows its saved data
+  // over a client that is held back.
+  const [restoring, setRestoring] = useState(restored);
+  // Wiped by a sign-out or another account in any tab, or because it could not be shown.
+  const saved = useSyncExternalStore(subscribeToSnapshots, () => hasSnapshot(owner));
+  const unanswered = restoring && gap;
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    if (!unanswered) return;
+    const timer = setTimeout(() => {
+      setWaitedOut(true);
+      reportAuthEvent("restore-timeout", "timeout");
+    }, RESTORE_LIMIT);
+    return () => clearTimeout(timer);
+  }, [unanswered]);
   const [established, setEstablished] = useState(false);
-  if (isAuthenticated && !gap && !established) setEstablished(true);
+  if (isAuthenticated && (!gap || restoring) && !established) setEstablished(true);
   const state = !isLoaded || status === "error" ? "session-loading"
     : !isSignedIn ? "signed-out" : !isAuthenticated ? "reconnecting"
       : isRefreshing ? "refreshing" : "authenticated";
@@ -195,20 +229,25 @@ function AuthBoundary({ children }: { children: ReactNode }) {
     handshaking,
     restart: !isAuthenticated,
   });
+  // It ends for good at the first answer, failure or retry, once the saved data
+  // is gone, or after its limit. A retry restarts auth, which only a hidden app
+  // may do. The client and drafts live above, so queued writes and text wait.
+  if (restoring && (!isLoading || !saved || waitedOut || failure !== null || recovery.attempt > 0)) setRestoring(false);
   // Once the session is established the app stays open while the backend
   // still holds this owner's auth: through a Clerk gap, a refresh the server
   // asked for, and a failed token request. The socket is paused or stopped
   // until the owner's token arrives, so queries keep their last results and
   // writes wait. Recovery is reported by the banner instead of a screen.
-  const open = isAuthenticated && (established || !gap);
-  if (gap && !open) return <SessionLoading failed={status === "error" || status === "degraded"} />;
+  const open = restoring || (isAuthenticated && (established || !gap));
+  const clerkFailed = status === "error" || status === "degraded";
+  if (gap && !open) return <SessionLoading failed={clerkFailed || waitedOut} />;
   if (!open) return <ConnectionRecovery recovery={recovery} initialLoading={handshaking} />;
-  const kind: AuthNotice["kind"] | null = gap ? "session"
+  const kind: AuthNotice["kind"] | null = unanswered && !clerkFailed ? "confirming" : gap ? "session"
     : failure === "expired" ? "expired"
       : failure === "configuration" ? "unverified"
         : recovery.exhausted ? "stalled"
           : isRefreshing || failure !== null ? "retrying" : null;
-  return <ConvexQueryCacheProvider owner={owner}>
+  return <ConvexQueryCacheProvider owner={owner} restoring={restoring}>
     {children}
     <ConnectionBanner auth={kind && { kind, retry: recovery.retryNow }} />
   </ConvexQueryCacheProvider>;

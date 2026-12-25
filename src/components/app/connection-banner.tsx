@@ -13,10 +13,10 @@ const GRACE_MS = 4_000;
  * What the auth layer is doing about a session it cannot confirm right now,
  * while the app stays open: retrying on its own, out of attempts, refused by
  * Clerk (`expired`), misconfigured (`unverified`), or waiting on Clerk itself
- * (`session`).
+ * (`session`). Before Clerk's first answer it is only `confirming`.
  */
 export type AuthNotice = {
-  kind: "retrying" | "stalled" | "expired" | "unverified" | "session";
+  kind: "retrying" | "stalled" | "expired" | "unverified" | "session" | "confirming";
   retry: () => void;
 };
 
@@ -32,7 +32,7 @@ export function ConnectionBanner({ auth = null }: { auth?: AuthNotice | null }) 
   if (online && (isWebSocketConnected || !hasEverConnected) && auth === null) return null;
   // Offline explains everything else, and nothing here can be retried until it ends.
   const kind = online ? auth?.kind ?? "retrying" : "offline";
-  const actions = kind !== "offline" && kind !== "retrying";
+  const actions = kind !== "offline" && kind !== "retrying" && kind !== "confirming";
   return (
     <Delayed ms={GRACE_MS}>
       <div
@@ -43,7 +43,10 @@ export function ConnectionBanner({ auth = null }: { auth?: AuthNotice | null }) 
       >
         <WifiOff className="size-[13px] shrink-0 text-ink-3" />
         <span role="status">
-          {kind === "offline" ? "You're offline. Showing saved data; changes send when you reconnect."
+          {/* Clerk may need a reload to come back, so promise nothing about changes. */}
+          {kind === "offline" && (auth?.kind === "session" || auth?.kind === "confirming") ? "You're offline. Showing saved data; changes aren't saved yet."
+            : kind === "confirming" ? "Still confirming your sign-in. Showing saved data; changes aren't saved yet."
+            : kind === "offline" ? "You're offline. Showing saved data; changes send when you reconnect."
             : kind === "expired" ? "Your session ended. Sign in again to keep working."
               : kind === "unverified" ? "We couldn't verify your account. Showing saved data."
                 : kind === "session" ? "We couldn't confirm your sign-in. Showing saved data."

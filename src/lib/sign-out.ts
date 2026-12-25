@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useClerk } from "@clerk/clerk-react";
 import { AUTH_TIMEOUT, reportAuthEvent } from "./auth-recovery";
-import { forgetQuerySnapshots } from "./query-snapshots";
+import { resumeSnapshots, wipeForSignOut } from "./query-snapshots";
 
 export function useSignOut() {
   const { signOut } = useClerk();
@@ -13,11 +13,14 @@ export function useSignOut() {
     inFlight.current = true;
     setPending(true);
     setError(null);
-    forgetQuerySnapshots(null);
+    wipeForSignOut();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const signedOut = Promise.resolve(signOut());
+      // Only Clerk's own answer: after a timeout it may still sign out.
+      signedOut.catch(resumeSnapshots);
       await Promise.race([
-        signOut(),
+        signedOut,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("Sign-out timed out")), AUTH_TIMEOUT);
         }),
