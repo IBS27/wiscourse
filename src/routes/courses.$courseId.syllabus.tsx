@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@/lib/convex-query";
+import { useCourseFacts } from "@/lib/course-queries";
 import { api } from "../../convex/_generated/api";
 import { Link } from "@tanstack/react-router";
 import { isSyllabusTitle } from "@/lib/course-structure";
@@ -20,7 +21,7 @@ function CourseSyllabus() {
   const { byId } = useCourses();
   const course = byId.get(canvasId);
   const detail = useQuery(api.courses.get, { canvasId });
-  const facts = useQuery(api.courses.facts, { canvasId });
+  const facts = useCourseFacts(canvasId);
   const body = detail?.syllabusBody;
   const hasBody = body !== undefined && body.trim() !== "";
   // Only load fallback syllabus sources when the course has no inline syllabus body.
@@ -69,7 +70,7 @@ function CourseSyllabus() {
       className={`${COURSE_CONTENT} min-w-0 flex-1 pb-8`}
       style={courseStyle(courseColorVar(course?.color))}
     >
-      <SyllabusFacts course={course} facts={facts ?? undefined} />
+      <SyllabusFacts course={course} facts={facts} />
       <SyllabusGrading canvasId={canvasId} />
       {detail === undefined ? null : hasBody ? (
         <div className="max-w-[760px] px-4 pt-5 md:px-6 md:pt-6">

@@ -21,6 +21,7 @@ import {
   parseMeetsHint,
   timeInputValue,
 } from "@/lib/calendar";
+import { useCourseFacts } from "@/lib/course-queries";
 import { courseLabel, useCourses } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
@@ -84,7 +85,7 @@ function Editor({
     api.meetings.forCourse,
     canvasId === undefined ? "skip" : { courseCanvasId: canvasId },
   );
-  const facts = useQuery(api.courses.facts, canvasId === undefined ? "skip" : { canvasId });
+  const facts = useCourseFacts(canvasId);
   const remove = useMutation(api.meetings.remove);
   const [editing, setEditing] = useDraft<MeetingDoc | "new" | null>(`meetings:editing:${canvasId}`, null);
 
