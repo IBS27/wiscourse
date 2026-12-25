@@ -6,13 +6,15 @@ into Convex in the background; the UI reads only from Convex. Full context:
 
 ## Commands
 
-- `bun run typecheck` — TypeScript (app + convex/)
+- `bun run typecheck` — TypeScript (app + convex/ + tests), on the native v7 compiler
+- `bun run typecheck:ts6` — same check on v6; run it if `bun run build` disagrees
 - `bun run lint` — ESLint
 
 ## Stack
 
 Bun · React + Vite + TanStack Router (file routes) · Tailwind v4 + shadcn/ui ·
-Convex · Clerk. TypeScript is pinned to v6 (v7 breaks typescript-eslint).
+Convex · Clerk. `typescript` is pinned to v6 (v7 breaks typescript-eslint); v7 is installed
+as `typescript7` and only runs `typecheck`.
 
 ## Rules
 
