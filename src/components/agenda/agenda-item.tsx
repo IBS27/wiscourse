@@ -1,10 +1,9 @@
 import { memo, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
 import { Check, Clock, ListTree, StickyNote, Undo2 } from "lucide-react";
-import { api } from "../../../convex/_generated/api";
 import type { TodoItem } from "../../../convex/todos";
 import { Pill, CourseTag } from "@/components/app/bits";
+import { useSetDone } from "@/lib/optimistic-todos";
 import { refOf } from "@/lib/todo-ref";
 import {
   formatDueCompact,
@@ -35,7 +34,7 @@ export const AgendaItem = memo(function AgendaItem({
   hideCourse?: boolean;
 }) {
   const { label, color } = useCourses();
-  const setDone = useMutation(api.todos.setDone);
+  const setDone = useSetDone();
   const done = item.doneAt !== undefined;
   const code = label(item.courseCanvasId);
   const overdue = isOverdue(item, now);
