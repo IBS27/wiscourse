@@ -12,6 +12,7 @@ import type * as assistant from "../assistant.js";
 import type * as assistantAgent from "../assistantAgent.js";
 import type * as assistantChanges from "../assistantChanges.js";
 import type * as assistantData from "../assistantData.js";
+import type * as assistantMessages from "../assistantMessages.js";
 import type * as calendar from "../calendar.js";
 import type * as canvas_client from "../canvas/client.js";
 import type * as canvas_syncContent from "../canvas/syncContent.js";
@@ -83,6 +84,7 @@ declare const fullApi: ApiFromModules<{
   assistantAgent: typeof assistantAgent;
   assistantChanges: typeof assistantChanges;
   assistantData: typeof assistantData;
+  assistantMessages: typeof assistantMessages;
   calendar: typeof calendar;
   "canvas/client": typeof canvas_client;
   "canvas/syncContent": typeof canvas_syncContent;
