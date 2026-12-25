@@ -13,6 +13,7 @@ import { AgendaItem } from "@/components/agenda/agenda-item";
 import { Sep } from "@/components/app/bits";
 import { isOverdue } from "@/lib/agenda";
 import { DAY_MS } from "@/lib/dates";
+import { useFirstSyncing } from "@/lib/sync-info";
 
 export function OverviewDue({
   todos,
@@ -25,6 +26,7 @@ export function OverviewDue({
   now: number;
   todayKey: string;
 }) {
+  const firstSyncing = useFirstSyncing();
   if (todos === undefined) return null;
   const open = todos.filter(
     (t) =>
@@ -59,7 +61,7 @@ export function OverviewDue({
       {items.length === 0 ? (
         <div className="flex items-center gap-[10px] px-4 py-2 text-[13px] text-ink-3 md:px-6">
           <CalendarCheck className="size-[14px] shrink-0" aria-hidden />
-          Nothing due in the next week.
+          {firstSyncing ? "Still syncing from Canvas…" : "Nothing due in the next week."}
         </div>
       ) : (
         items.map((item, i) => (

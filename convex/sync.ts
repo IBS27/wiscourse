@@ -376,9 +376,13 @@ async function runFullSync(
     const instructors = await courseInstructors(client, course.id);
     const syllabusBody = await courseSyllabus(client, course);
     const gradingScheme = await courseGradingScheme(client, course);
-    courseUpserts.push(
-      mapCourse({ ...course, syllabus_body: syllabusBody }, tabs, "active", instructors, gradingScheme),
-    );
+    const row = mapCourse({ ...course, syllabus_body: syllabusBody }, tabs, "active", instructors, gradingScheme);
+    courseUpserts.push(row);
+    // Each changed course rebuilds from its stored assignments. All of a
+    // first sync's courses at once can pass Convex's 16 MiB read limit.
+    if (firstIds.includes(course.id)) {
+      await ctx.runMutation(internal.syncStore.upsertCourses, { userId, courses: [row] });
+    }
   }
   for (const course of completedCourses) {
     courseUpserts.push(
@@ -419,9 +423,13 @@ async function runFullSync(
       await ctx.runMutation(internal.syncStore.upsertAssignments, {
         userId,
         courseCanvasId: course.id,
-        assignments: assignments.map((assignment) =>
-          mapAssignment(assignment, submissionByAssignment.get(assignment.id)),
-        ),
+        assignments: assignments.map((assignment) => {
+          const fresh = submissionByAssignment.get(assignment.id);
+          // An early response is minutes old by now; take the whole newer
+          // submission so a score never pairs with another one's posted_at.
+          const current = wasEarly && fresh ? { ...assignment, submission: fresh } : assignment;
+          return mapAssignment(current, fresh);
+        }),
         logChanges: active,
         prune: true,
         skipAutoDone: wasEarly,

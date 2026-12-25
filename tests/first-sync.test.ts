@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { convexTest } from "convex-test";
 import schema from "../convex/schema";
-import { internal } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import { encryptSecret } from "../convex/lib/crypto";
 
 const modules = import.meta.glob("../convex/**/*.{ts,js}");
@@ -21,8 +21,8 @@ afterEach(() => {
 });
 
 /** A mock Canvas with two assignments per course and one completed course, 99. */
-async function setup() {
-  const t = convexTest(schema, modules);
+async function setup(transactionLimits = false) {
+  const t = convexTest({ schema, modules, transactionLimits });
   await t.mutation(internal.credentials.save, {
     userId, instance: "canvas.mock.invalid", canvasUserId: 1, canvasUserName: "S",
     accessTokenEncrypted: await encryptSecret("x"),
@@ -147,4 +147,71 @@ it("stops fetching ahead once the held assignments get large", async () => {
   expect(requests.slice(2, 4)).toEqual(["/courses/1/assignments", "/courses/1/tabs"]);
   expect(requests.filter((path) => path.endsWith("/assignments"))).toHaveLength(4);
   expect((await stored()).assignments).toHaveLength(9 + 3 * 2);
+});
+
+it("rebuilds large courses one at a time, within Convex's read limit", async () => {
+  const { canvas, stored, sync } = await setup(true);
+  const description = "x".repeat(900_000);
+  canvas.active = [1, 2, 3, 4];
+  canvas.override = (path) => {
+    const id = Number(path.match(/^\/courses\/(\d)\/assignments$/)?.[1]);
+    return id ? json([0, 1].map((i) => ({ id: id * 10 + i, name: "Long", html_url: "/a", submission_types: [], description }))) : undefined;
+  };
+  await sync();
+  expect((await stored()).courses.filter((row) => row.syllabusBody !== undefined)).toHaveLength(4);
+});
+
+it("takes the newer submission when it reuses an early assignment list", async () => {
+  const { t, canvas, stored, sync } = await setup();
+  canvas.active = [1];
+  const rows = [10, 11, 12, 13].map((id) => ({
+    id, name: `A${id}`, html_url: "/a", submission_types: ["online_upload"], due_at: at, created_at: at,
+    submission: { submitted_at: null, workflow_state: "unsubmitted", score: null, grade: null, posted_at: null },
+  }));
+  const graded = { submitted_at: at, workflow_state: "graded", score: 9, grade: "9" };
+  rows[3].submission = { ...graded, posted_at: at } as never;
+  canvas.override = (path) => {
+    if (path === "/courses/1/assignments") return json(rows);
+    if (path === "/courses/1/students/submissions") return json([
+      { ...graded, assignment_id: 10, posted_at: at }, // handed in and graded during the sync
+      { ...graded, assignment_id: 11, posted_at: null }, // graded, not posted
+      // 12 is missing from the response
+      { ...graded, assignment_id: 13, posted_at: null }, // grade withdrawn
+    ]);
+    return undefined;
+  };
+  await sync();
+  const { assignments, todos } = await stored();
+  const byId = new Map(assignments.map((row) => [row.canvasId, row.submission]));
+  expect(byId.get(10)).toMatchObject({ score: 9, postedAt: Date.parse(at) });
+  expect(byId.get(11)?.postedAt).toBeUndefined();
+  expect(byId.get(12)?.workflowState).toBe("unsubmitted");
+  expect(byId.get(13)?.postedAt).toBeUndefined();
+  // Both hand-ins happened after the first write, so both to-dos are done.
+  expect(todos.map((row) => row.canvasId).sort()).toEqual([10, 11]);
+
+  const book = await t.withIdentity({ subject: userId }).query(api.grades.course, { courseCanvasId: 1 });
+  const shown = book!.groups.flatMap((group) => group.assignments).filter((row) => row.score !== undefined || row.grade !== undefined);
+  expect(shown.map((row) => row.canvasId)).toEqual([10]);
+});
+
+it("keeps the early submissions when Canvas refuses the submissions call", async () => {
+  const { canvas, stored, sync } = await setup();
+  canvas.override = (path) => (path.endsWith("/students/submissions") ? json({}, 403) : undefined);
+  await sync();
+  const { assignments, todos } = await stored();
+  expect(assignments.find((row) => row.canvasId === 10)?.submission?.submittedAt).toBe(Date.parse(at));
+  expect(todos).toEqual([]);
+});
+
+it("drops a course that left Canvas between a failed first sync and its retry", async () => {
+  const { t, canvas, stored, sync } = await setup();
+  canvas.override = (_path, count) => (count === 6 ? json({}, 503) : undefined);
+  await expect(sync()).rejects.toThrow("503");
+  canvas.override = () => undefined;
+  canvas.active = [1, 2];
+  await sync();
+  expect((await stored()).courses.map((row) => row.canvasId)).toEqual([1, 2, 99]);
+  const items = await t.withIdentity({ subject: userId }).query(api.todos.list, { now: Date.parse(at) });
+  expect(new Set(items.map((item) => item.courseCanvasId))).toEqual(new Set([1, 2]));
 });

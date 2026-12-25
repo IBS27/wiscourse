@@ -239,7 +239,8 @@ export async function upsertByCanvasId<T extends SyncedTableNames>(
       const previous = existing as Doc<"assignments"> | null;
       const submission = incoming.submission as Doc<"assignments">["submission"];
       fields.submission = submission === undefined ? previous?.submission : {
-        ...submission, comments: submission.comments ?? previous?.submission?.comments,
+        // [] when never fetched, so a later empty fetch is not a change.
+        ...submission, comments: submission.comments ?? previous?.submission?.comments ?? [],
       };
     }
     const doc = { ...fields, userId } as unknown as WithoutSystemFields<Doc<T>>;
