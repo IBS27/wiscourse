@@ -1,10 +1,9 @@
 import { memo, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
 import { Check, Clock, ListTree, StickyNote, Undo2 } from "lucide-react";
-import { api } from "../../../convex/_generated/api";
 import type { TodoItem } from "../../../convex/todos";
 import { Pill, CourseTag } from "@/components/app/bits";
+import { useSetDone } from "@/lib/optimistic-todos";
 import { refOf } from "@/lib/todo-ref";
 import {
   formatDueCompact,
@@ -62,7 +61,7 @@ const AgendaRow = memo(function AgendaRow({
   lateShort,
 }: RowProps & { code?: string; color: string; late?: string; lateShort?: string }) {
   useDisplayTimeZone(); // the times below are formatted on it
-  const setDone = useMutation(api.todos.setDone);
+  const setDone = useSetDone();
   const done = item.doneAt !== undefined;
   const overdue = late !== undefined;
   const subDone = item.subtasks.filter((s) => s.done).length;

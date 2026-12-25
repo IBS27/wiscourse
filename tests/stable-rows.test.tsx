@@ -21,7 +21,8 @@ vi.mock("convex/react", () => ({
   // Each agenda row asks for its mutation once per render.
   useMutation: () => {
     convex.rowRenders += 1;
-    return () => Promise.resolve(null);
+    const fn = () => Promise.resolve(null);
+    return Object.assign(fn, { withOptimisticUpdate: () => fn });
   },
   useConvex: () => null,
   usePaginatedQuery: () => null,

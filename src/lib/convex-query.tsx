@@ -25,6 +25,7 @@ import {
   type FunctionReturnType,
 } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
+import { isUnconfirmed } from "./optimistic";
 import { QuerySnapshotStore, snapshotKeyFor } from "./query-snapshots";
 
 const DEFAULT_EXPIRATION_MS = 5 * 60_000;
@@ -227,7 +228,9 @@ export function useQuery<Query extends FunctionReference<"query">>(
   const live = useConvexQuery(query, ...queryArgs);
 
   useEffect(() => {
-    if (live !== undefined && registry !== null && snapKey !== null) {
+    // Not while a change is unconfirmed: closing the tab loses an unsent write,
+    // and the next visit would show it as done.
+    if (live !== undefined && !isUnconfirmed(live) && registry !== null && snapKey !== null) {
       registry.recordSnapshot(snapKey, live);
     }
   }, [live, registry, snapKey]);
