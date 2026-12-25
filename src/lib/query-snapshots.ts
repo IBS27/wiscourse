@@ -12,6 +12,8 @@ const MAX_ENTRY_CHARS = 150_000;
 const MAX_TOTAL_CHARS = 512_000;
 const FLUSH_DELAY_MS = 1200;
 
+// Everything here can be on screen before the session is confirmed. Leave out
+// what a submission starts from (todos:get, submissions:panel).
 const ALLOWLIST = new Set([
   "courses:list",
   "todos:list",
@@ -109,15 +111,41 @@ export function snapshotOwner(): string | null {
   }
 }
 
-// Counts full wipes. A store from before one never writes its entries back.
-let wipes = 0;
+const listeners = new Set<() => void>();
+
+/** Reports every wipe here, and every change another tab makes. */
+export function subscribeToSnapshots(notify: () => void): () => void {
+  listeners.add(notify);
+  window.addEventListener("storage", notify);
+  return () => {
+    listeners.delete(notify);
+    window.removeEventListener("storage", notify);
+  };
+}
+
+export function hasSnapshot(owner: string): boolean {
+  const storage = getStorage();
+  return storage !== null && `${PREFIX}${owner}` in storage;
+}
+
+// While a sign-out is in flight, the mounted app must not write its data back.
+let signingOut = false;
+
+/** Wipes every snapshot and saves none until the sign-out is confirmed or fails. */
+export function wipeForSignOut(): void {
+  forgetQuerySnapshots(null);
+  signingOut = true;
+}
+
+export function resumeSnapshots(): void {
+  signingOut = false;
+}
 
 /**
  * Removes every cached query snapshot belonging to another user (or all
  * snapshots when `owner === null`). Mirrors `forgetKeptDrafts`.
  */
 export function forgetQuerySnapshots(owner: string | null): void {
-  if (owner === null) wipes += 1;
   const storage = getStorage();
   if (!storage) return;
   const keepKey = owner !== null ? `${PREFIX}${owner}` : null;
@@ -133,6 +161,7 @@ export function forgetQuerySnapshots(owner: string | null): void {
   } catch {
     /* ignore storage quota / privacy mode errors */
   }
+  for (const notify of listeners) notify();
 }
 
 export class QuerySnapshotStore {
@@ -141,7 +170,7 @@ export class QuerySnapshotStore {
   private readonly serializedLen = new Map<string, number>();
   private dirty = false;
   private detached = true;
-  private readonly bornAt = wipes;
+  private served = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private idleHandle: number | null = null;
   private readonly onPageHide = () => this.flushNow();
@@ -163,7 +192,20 @@ export class QuerySnapshotStore {
   }
 
   get<T>(key: string): T | undefined {
-    return this.entries.get(key)?.data as T | undefined;
+    const entry = this.entries.get(key);
+    if (entry !== undefined) this.served = true;
+    return entry?.data as T | undefined;
+  }
+
+  /** Discards everything saved. False if none of it was ever shown. */
+  drop(): boolean {
+    if (!this.served) return false;
+    this.served = false;
+    this.entries.clear();
+    this.serializedLen.clear();
+    this.dirty = false;
+    forgetQuerySnapshots(null);
+    return true;
   }
 
   set(key: string, data: unknown): void {
@@ -198,7 +240,7 @@ export class QuerySnapshotStore {
   }
 
   flushNow(): void {
-    if (this.detached || !this.dirty || this.bornAt !== wipes) return;
+    if (this.detached || !this.dirty || signingOut) return;
     const storage = getStorage();
     if (!storage) return;
     this.dirty = false;

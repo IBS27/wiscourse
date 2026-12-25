@@ -1,4 +1,7 @@
-import { ConvexReactClient } from "convex/react";
+import { ConvexReactClient, type MutationOptions } from "convex/react";
+import {
+  getFunctionName, type ArgsAndOptions, type FunctionArgs, type FunctionReference, type FunctionReturnType,
+} from "convex/server";
 import { flushSync } from "react-dom";
 
 /**
@@ -76,6 +79,9 @@ function createSocketGate(realSocket: () => typeof WebSocket) {
   };
 }
 
+// Sent by the app on its own or worth nothing later: no reason to warn.
+const BACKGROUND = new Set(["syncSchedule:heartbeat", "seenState:markSeen", "seenState:markManySeen", "sync:requestSync"]);
+
 /**
  * A client that, once it has been authenticated, never opens a connection
  * without its owner's token.
@@ -97,6 +103,10 @@ export class OwnerConvexClient extends ConvexReactClient {
   private requests = 0;
   // Whether the SDK's stored token was cleared after it had been authenticated.
   private cleared = false;
+  // Whether a write waits for the first token. The SDK warns about leaving
+  // only with requests it has already sent.
+  private holdingWrite = false;
+  private started = true;
 
   constructor(...[address, options]: ConstructorParameters<typeof ConvexReactClient>) {
     const gate = createSocketGate(() => options?.webSocketConstructor ?? WebSocket);
@@ -106,7 +116,21 @@ export class OwnerConvexClient extends ConvexReactClient {
 
   /** Call before first use: no connection opens until the owner's token is stored. */
   holdUntilAuthenticated() {
+    this.started = false;
     this.gate.hold({ drop: false });
+  }
+
+  /** Whether leaving now loses a write the user made before the first token. */
+  hasHeldWrite() {
+    return this.holdingWrite;
+  }
+
+  override mutation<Mutation extends FunctionReference<"mutation">>(
+    mutation: Mutation,
+    ...argsAndOptions: ArgsAndOptions<Mutation, MutationOptions<FunctionArgs<Mutation>>>
+  ): Promise<FunctionReturnType<Mutation>> {
+    if (!this.started && !BACKGROUND.has(getFunctionName(mutation))) this.holdingWrite = true;
+    return super.mutation(mutation, ...argsAndOptions);
   }
 
   override setAuth(...[fetchToken, onChange, onRefreshChange]: Parameters<ConvexReactClient["setAuth"]>) {
@@ -164,6 +188,9 @@ export class OwnerConvexClient extends ConvexReactClient {
   }
 
   private releaseIfAuthenticated() {
-    if (this.authenticated) this.gate.release();
+    if (!this.authenticated) return;
+    this.started = true;
+    this.holdingWrite = false;
+    this.gate.release();
   }
 }

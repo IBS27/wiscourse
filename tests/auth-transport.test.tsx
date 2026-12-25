@@ -9,6 +9,7 @@ import { OwnerConvexClient } from "../src/lib/convex-client";
 import { useQuery as useSavedQuery } from "../src/lib/convex-query";
 import { useDraft } from "../src/lib/drafts";
 import { QuerySnapshotStore, snapshotKeyFor } from "../src/lib/query-snapshots";
+import { useSignOut } from "../src/lib/sign-out";
 import { useOwnerBoundUploads } from "../src/lib/submission-upload";
 import { useWhatIf } from "../src/components/grades/what-if";
 import { anonymousFrames, createAuthServer, subjectOf, tokenFor } from "./helpers/auth-server";
@@ -190,8 +191,7 @@ describe("restoring saved data before Clerk loads", () => {
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "typed early" } });
     void client.mutation(api.todos.createLocal, { title: "Queued" }).catch(() => {});
     void client.action(api.credentials.connect, { token: "x" } as never).catch(() => {});
-    // Past the SDK's 60 s inactivity reconnect, which forgets that it was paused.
-    await elapse(130);
+    await elapse(19);
     expect(server.sockets).toEqual([]);
     expect(savedText()).toContain("user-A saved");
 
@@ -353,6 +353,106 @@ describe("restoring saved data before Clerk loads", () => {
     expect(localStorage.getItem(SNAPSHOT_A)).not.toContain("optimistic");
   });
 
+  it.each([5, 10, 19])("shows a normal reload when Clerk answers after %i s", async (seconds) => {
+    save("user-A");
+    const view = render(savedApp());
+    await elapse(seconds);
+    expect(savedText()).toContain("user-A saved");
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(mounts).toBe(1);
+  });
+
+  it("hides the saved data after 20 s without Clerk, and keeps typed text and queued writes for a late answer", async () => {
+    save("user-A");
+    const view = render(savedApp());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "typed early" } });
+    void client.mutation(api.todos.createLocal, { title: "Queued" }).catch(() => {});
+    await elapse(20);
+    expect(savedText()).toBeUndefined();
+    expect(screen.getByRole("status").textContent).toContain("couldn't load your sign-in session");
+    // Past the SDK's 60 s inactivity reconnect, which forgets that it was paused.
+    await elapse(130);
+    expect(savedText()).toBeUndefined();
+    expect(server.sockets).toEqual([]);
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(savedText()).toContain("user-A saved");
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("typed early");
+    expect(server.mutationOwners).toEqual(["user-A"]);
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it.each([
+    ["signs out", () => { localStorage.removeItem(SNAPSHOT_A); }, SNAPSHOT_A],
+    ["switches account", () => { localStorage.removeItem(SNAPSHOT_A); save("user-B"); }, SNAPSHOT_A],
+    ["clears storage", () => { localStorage.clear(); }, null],
+  ])("hides the saved data when another tab %s", async (_, act_, key) => {
+    save("user-A");
+    const view = render(savedApp());
+    void client.mutation(api.todos.createLocal, { title: "A's" }).catch(() => {});
+    act_();
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key, newValue: null })); });
+    expect(document.body.textContent).toBe("Loading…");
+    clerkReports(userB);
+    view.rerender(savedApp());
+    await elapse(5);
+    expect(shown.join()).not.toMatch(/user-A.*user-A/);
+    expect(document.body.textContent).not.toContain("user-A");
+    expect(server.mutationOwners).toEqual([]);
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("warns about leaving only with a write of the user's waiting", async () => {
+    const leaving = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    save("user-A");
+    const view = render(savedApp());
+    void client.mutation(api.syncSchedule.heartbeat, {}).catch(() => {});
+    void client.mutation(api.seenState.markSeen, { kind: "assignment", canvasId: 1 }).catch(() => {});
+    expect(leaving()).toBe(false);
+    void client.mutation(api.todos.createLocal, { title: "Mine" }).catch(() => {});
+    expect(leaving()).toBe(true);
+    await elapse(30);
+    expect(leaving()).toBe(true);
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(server.mutationOwners).toHaveLength(3);
+    expect(leaving()).toBe(false);
+  });
+
+  it("saves again after a failed sign-out, but not after one that only timed out", async () => {
+    let start: () => Promise<void> = async () => {};
+    function SignOut() {
+      const { run } = useSignOut();
+      useEffect(() => { start = run; }, [run]);
+      return <Saved />;
+    }
+    const app = () => <AuthProvider url="https://test.convex.cloud" createClient={createClient}><SignOut /></AuthProvider>;
+    clerkReports(userA);
+    server.results.set("courses:list", ["live"]);
+    render(app());
+    await elapse(5);
+    clerk.signOut.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => { void start(); await vi.advanceTimersByTimeAsync(11_000); });
+    const change = (value: string) => act(() => {
+      void client.mutation(api.todos.createLocal, { title: "x" }, {
+        optimisticUpdate: store => store.setQuery(api.courses.list, {}, [value] as never),
+      }).catch(() => {});
+    });
+    change("while pending");
+    await elapse(5);
+    expect(localStorage.getItem(SNAPSHOT_A)).toBeNull();
+    clerk.signOut.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { await start(); });
+    change("after failure");
+    await elapse(5);
+    expect(localStorage.getItem(SNAPSHOT_A)).toContain("after failure");
+  });
+
   it("uploads nothing until Clerk confirms the owner", async () => {
     const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     // Like Clerk's, answers only once it has loaded.
@@ -379,12 +479,13 @@ describe("restoring saved data before Clerk loads", () => {
     await elapse(3);
     expect(screen.queryByRole("status")).toBeNull();
     await elapse(2);
-    expect(screen.getByRole("status").textContent).toContain("We couldn't confirm your sign-in. Showing saved data.");
+    expect(screen.getByRole("status").textContent).toBe("Still confirming your sign-in. Showing saved data; changes aren't saved yet.");
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
     expect(savedText()).toContain("user-A saved");
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     act(() => { window.dispatchEvent(new Event("offline")); });
     await elapse(5);
-    expect(screen.getByRole("status").textContent).toBe("You're offline. Showing saved data.");
+    expect(screen.getByRole("status").textContent).toBe("You're offline. Showing saved data; changes aren't saved yet.");
   });
 
   it("reads and writes what-if scores under the restored owner", async () => {

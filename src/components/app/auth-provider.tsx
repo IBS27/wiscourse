@@ -1,6 +1,6 @@
 import {
   createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef,
-  useState, type ReactNode,
+  useState, useSyncExternalStore, type ReactNode,
 } from "react";
 import { RedirectToTasks, SignInButton, useAuth, useClerk, useSession } from "@clerk/clerk-react";
 import { ConvexProviderWithAuth, useConvexAuth } from "convex/react";
@@ -9,7 +9,7 @@ import { ConnectionBanner, type AuthNotice } from "@/components/app/connection-b
 import { AUTH_TIMEOUT, createGate, createLatest, createTokenFetcher, reportAuthEvent, type AuthFailure } from "@/lib/auth-recovery";
 import { OwnerConvexClient } from "@/lib/convex-client";
 import { ConvexQueryCacheProvider } from "@/lib/convex-query";
-import { forgetQuerySnapshots, snapshotOwner } from "@/lib/query-snapshots";
+import { forgetQuerySnapshots, hasSnapshot, resumeSnapshots, snapshotOwner, subscribeToSnapshots } from "@/lib/query-snapshots";
 import { DraftContext, DraftStore, forgetKeptDrafts } from "@/lib/drafts";
 import { OwnerSession } from "@/lib/owner-session";
 import { useSignOut } from "@/lib/sign-out";
@@ -18,6 +18,13 @@ import { useOnline } from "@/lib/online";
 const LazyLanding = lazy(() =>
   import("@/components/landing/landing").then((m) => ({ default: m.Landing })),
 );
+
+/**
+ * How long saved data may stay up with no answer from Clerk. Clerk gives its
+ * script 15 s before it calls the load failed; this leaves it time to then
+ * fetch the session. A later answer still opens the app.
+ */
+const RESTORE_LIMIT = 20_000;
 
 type TokenFetcher = ReturnType<typeof createTokenFetcher>;
 
@@ -54,6 +61,7 @@ export function AuthProvider({ url, createClient = createConvexClient, children 
     if (resolved || identity !== null) {
       forgetKeptDrafts(identity);
       forgetQuerySnapshots(identity);
+      resumeSnapshots();
     }
   }, [resolved, identity]);
   if (owner) {
@@ -89,11 +97,16 @@ function UserSession({ owner, url, createClient, children }: {
     // Each setup gets a fresh client, including StrictMode's second setup.
     const next = createClient(url);
     if (restored) next.holdUntilAuthenticated();
+    const warn = (event: BeforeUnloadEvent) => { if (next.hasHeldWrite()) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronizing an external client with its resource lifetime
     setClient(next);
     // React cleans parent effects before child subscriptions. Let the provider
     // clear auth and queries before closing this owner's now-detached client.
-    return () => { queueMicrotask(() => { void next.close(); }); };
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      queueMicrotask(() => { void next.close(); });
+    };
   }, [url, createClient, restored]);
   if (!client) return <Loading />;
   return (
@@ -188,6 +201,18 @@ function AuthBoundary({ restored, children }: { restored: boolean; children: Rea
   // Until the first handshake settles, a restored session shows its saved data
   // over a client that is held back.
   const [restoring, setRestoring] = useState(restored);
+  // Wiped by a sign-out or another account in any tab, or because it could not be shown.
+  const saved = useSyncExternalStore(subscribeToSnapshots, () => hasSnapshot(owner));
+  const unanswered = restoring && gap;
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    if (!unanswered) return;
+    const timer = setTimeout(() => {
+      setWaitedOut(true);
+      reportAuthEvent("restore-timeout", "timeout");
+    }, RESTORE_LIMIT);
+    return () => clearTimeout(timer);
+  }, [unanswered]);
   const [established, setEstablished] = useState(false);
   if (isAuthenticated && (!gap || restoring) && !established) setEstablished(true);
   const state = !isLoaded || status === "error" ? "session-loading"
@@ -204,18 +229,20 @@ function AuthBoundary({ restored, children }: { restored: boolean; children: Rea
     handshaking,
     restart: !isAuthenticated,
   });
-  // It ends for good at the first answer, failure or retry. A retry restarts
-  // auth, which only a hidden app may do.
-  if (restoring && (!isLoading || failure !== null || recovery.attempt > 0)) setRestoring(false);
+  // It ends for good at the first answer, failure or retry, once the saved data
+  // is gone, or after its limit. A retry restarts auth, which only a hidden app
+  // may do. The client and drafts live above, so queued writes and text wait.
+  if (restoring && (!isLoading || !saved || waitedOut || failure !== null || recovery.attempt > 0)) setRestoring(false);
   // Once the session is established the app stays open while the backend
   // still holds this owner's auth: through a Clerk gap, a refresh the server
   // asked for, and a failed token request. The socket is paused or stopped
   // until the owner's token arrives, so queries keep their last results and
   // writes wait. Recovery is reported by the banner instead of a screen.
   const open = restoring || (isAuthenticated && (established || !gap));
-  if (gap && !open) return <SessionLoading failed={status === "error" || status === "degraded"} />;
+  const clerkFailed = status === "error" || status === "degraded";
+  if (gap && !open) return <SessionLoading failed={clerkFailed || waitedOut} />;
   if (!open) return <ConnectionRecovery recovery={recovery} initialLoading={handshaking} />;
-  const kind: AuthNotice["kind"] | null = gap ? "session"
+  const kind: AuthNotice["kind"] | null = unanswered && !clerkFailed ? "confirming" : gap ? "session"
     : failure === "expired" ? "expired"
       : failure === "configuration" ? "unverified"
         : recovery.exhausted ? "stalled"

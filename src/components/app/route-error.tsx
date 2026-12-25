@@ -1,10 +1,17 @@
 import type { ErrorComponentProps } from "@tanstack/react-router";
+import { useLayoutEffect } from "react";
 import { Link } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useDropSnapshots } from "@/lib/convex-query";
 
 /** Shown in place of a route whose render failed, so one error never blanks the app. */
 export function RouteError({ reset }: ErrorComponentProps) {
+  const dropSnapshots = useDropSnapshots();
+  // Once: with no saved data left, a second failure stays on screen.
+  useLayoutEffect(() => {
+    if (dropSnapshots()) reset();
+  }, [dropSnapshots, reset]);
   return (
     <div className="flex min-h-dvh flex-1 flex-col items-center justify-center p-8 text-center md:min-h-0 md:pb-[12vh]">
       <span className="grid size-10 place-items-center rounded-xl border border-line bg-sunken text-ink-3" aria-hidden>

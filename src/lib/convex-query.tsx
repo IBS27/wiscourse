@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- provider and hooks share one cache context */
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -72,6 +73,10 @@ class QueryCacheRegistry {
   recordSnapshot(snapshotKey: string | null, data: unknown): void {
     if (!this.recording || snapshotKey === null || this.snapshots === null || data === undefined) return;
     this.snapshots.set(snapshotKey, data);
+  }
+
+  dropSnapshots(): boolean {
+    return this.snapshots?.drop() ?? false;
   }
 
   start<Query extends FunctionReference<"query">>(
@@ -276,6 +281,16 @@ export function usePaginatedQuery<Query extends PaginatedQueryReference>(
   options: { initialNumItems: number },
 ): UsePaginatedQueryReturnType<Query> {
   return useConvexPaginatedQuery(query, args, options);
+}
+
+/**
+ * Discards the saved data after a render failed over it, and says whether to
+ * try again. An older version of the app may have saved a shape this one
+ * cannot show, and would otherwise fail on every reload.
+ */
+export function useDropSnapshots(): () => boolean {
+  const registry = useContext(QueryCacheContext);
+  return useCallback(() => registry?.dropSnapshots() ?? false, [registry]);
 }
 
 /** Returns a stable helper to pre-warm Convex queries on hover/intent. */
