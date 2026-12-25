@@ -365,6 +365,7 @@ export const respond = internalAction({
   handler: async (ctx, args) => {
     const { threadId, userId } = args;
     let error: string | undefined;
+    let replied = false;
     try {
       if (!process.env.OPENAI_API_KEY) throw new Error("Ask isn't set up on this server yet.");
       if (await ctx.runQuery(internal.assistant.stopRequested, { threadId })) return null;
@@ -408,7 +409,7 @@ export const respond = internalAction({
       } catch (streamError) {
         if (!(await stopped())) throw streamError;
       }
-      if (args.titleFrom !== undefined) await nameThread(ctx, userId, threadId, args.titleFrom);
+      replied = true;
     } catch (caught) {
       console.error("Ask reply failed", caught);
       error = errorText(caught).startsWith("Ask isn't set up")
@@ -417,6 +418,9 @@ export const respond = internalAction({
     } finally {
       await ctx.runMutation(internal.assistant.finishTurn, { threadId, turn: args.turn, error });
     }
+    // After the turn has ended: naming is another model call, and the student
+    // can already write the next message.
+    if (replied && args.titleFrom !== undefined) await nameThread(ctx, userId, threadId, args.titleFrom);
     return null;
   },
 });
