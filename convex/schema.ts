@@ -801,6 +801,11 @@ export default defineSchema({
     // compares against this to decide if a real sync is needed.
     tripwireSnapshot: v.optional(v.string()),
     lastTripwireAt: v.optional(v.number()),
+    // The syncSchedule row's `activeUntil` (its creation time if it has none),
+    // copied when a probe lands and when a heartbeat brings a dormant user
+    // back. Status queries read the probe period from this copy, so they need
+    // not subscribe to syncSchedule. See isSyncOverdue in lib/syncCadence.ts.
+    scheduleActiveUntil: v.optional(v.number()),
     lastDeltaSyncAt: v.optional(v.number()),
     lastFullSyncAt: v.optional(v.number()),
     syncLeaseStartedAt: v.optional(v.number()),
