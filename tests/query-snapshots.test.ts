@@ -39,6 +39,16 @@ describe("query snapshot cache isolation", () => {
     afterSignOut.dispose();
   });
 
+  it("does not write a mounted owner's data back after a sign-out wiped it", () => {
+    const store = new QuerySnapshotStore("user-A");
+    store.set(snapshotKeyFor(api.courses.list, {})!, [{ canvasId: 1 }]);
+    forgetQuerySnapshots(null);
+    // Signing out navigates away while the app is still mounted.
+    window.dispatchEvent(new Event("pagehide"));
+    expect(window.localStorage.length).toBe(0);
+    store.dispose();
+  });
+
   it("normalizes time-bucketed now args so reloads hit cached lists", () => {
     const k1 = snapshotKeyFor(api.todos.list, { now: 1_700_000_000_000 });
     const k2 = snapshotKeyFor(api.todos.list, { now: 1_700_009_000_000 });

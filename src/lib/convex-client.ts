@@ -87,7 +87,7 @@ function createSocketGate(realSocket: () => typeof WebSocket) {
  * writes cannot be withdrawn, so the connection is dropped and the next one
  * held until a token is stored again. The same hold covers auth that is being
  * replaced or was cleared for a restart: the SDK's own pause does not outlive
- * a reconnect.
+ * a reconnect. A client created before Clerk has loaded is held from the start.
  */
 export class OwnerConvexClient extends ConvexReactClient {
   private readonly gate: ReturnType<typeof createSocketGate>;
@@ -102,6 +102,11 @@ export class OwnerConvexClient extends ConvexReactClient {
     const gate = createSocketGate(() => options?.webSocketConstructor ?? WebSocket);
     super(address, { ...options, webSocketConstructor: gate.Socket });
     this.gate = gate;
+  }
+
+  /** Call before first use: no connection opens until the owner's token is stored. */
+  holdUntilAuthenticated() {
+    this.gate.hold({ drop: false });
   }
 
   override setAuth(...[fetchToken, onChange, onRefreshChange]: Parameters<ConvexReactClient["setAuth"]>) {
@@ -151,7 +156,7 @@ export class OwnerConvexClient extends ConvexReactClient {
   /**
    * The token the SDK holds is no longer one it will use. The auth that
    * follows pauses this connection, so only a new one needs holding. A client
-   * that never had auth has nothing queued to protect.
+   * that never had auth has nothing queued to protect, or is already held.
    */
   private withdraw() {
     if (this.authenticated) this.gate.hold({ drop: false });

@@ -1,17 +1,22 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { ConvexReactClient, useQuery } from "convex/react";
+import { StrictMode, useEffect, type ReactNode } from "react";
+import { useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import { AuthProvider } from "../src/components/app/auth-provider";
 import { OwnerConvexClient } from "../src/lib/convex-client";
+import { useQuery as useSavedQuery } from "../src/lib/convex-query";
 import { useDraft } from "../src/lib/drafts";
-import { anonymousFrames, createAuthServer, tokenFor } from "./helpers/auth-server";
+import { QuerySnapshotStore, snapshotKeyFor } from "../src/lib/query-snapshots";
+import { useOwnerBoundUploads } from "../src/lib/submission-upload";
+import { useWhatIf } from "../src/components/grades/what-if";
+import { anonymousFrames, createAuthServer, subjectOf, tokenFor } from "./helpers/auth-server";
 
 const clerk = vi.hoisted(() => ({
   status: "ready", isLoaded: true, isSignedIn: true, userId: "user-A" as string | null | undefined, sessionId: "session-A" as string | null | undefined,
   sessionClaims: { aud: "convex" } as { aud: string } | null | undefined, orgId: null, orgRole: null,
+  loaded: true, user: undefined as { id: string } | null | undefined,
   getToken: vi.fn<() => Promise<string | null>>(), signOut: vi.fn(),
 }));
 vi.mock("@clerk/clerk-react", () => ({
@@ -20,8 +25,8 @@ vi.mock("@clerk/clerk-react", () => ({
 }));
 
 let server: ReturnType<typeof createAuthServer>;
-let client: ConvexReactClient;
-const clients: ConvexReactClient[] = [];
+let client: OwnerConvexClient;
+const clients: OwnerConvexClient[] = [];
 function createClient(url: string) {
   client = new OwnerConvexClient(url, { webSocketConstructor: server.WebSocket, logger: false, unsavedChangesWarning: false });
   clients.push(client);
@@ -47,7 +52,8 @@ beforeEach(() => {
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  Object.assign(clerk, { status: "ready", isLoaded: true, isSignedIn: true, userId: "user-A", sessionId: "session-A", sessionClaims: { aud: "convex" } });
+  Object.assign(clerk, { status: "ready", isLoaded: true, isSignedIn: true, userId: "user-A", sessionId: "session-A", sessionClaims: { aud: "convex" }, loaded: true, user: undefined });
+  localStorage.clear();
   clerk.getToken.mockReset().mockImplementation(async () => (clerk.userId ? tokenFor(clerk.userId) : null));
   server = createAuthServer();
   clients.length = 0;
@@ -129,4 +135,274 @@ it("disposes the client on sign-out and ignores late tokens without reopening a 
   await advance(60_000);
   expect(server.messages).toHaveLength(count);
   expect(screen.getAllByRole("button", { name: "Sign in" }).length).toBeGreaterThan(0);
+});
+
+const SNAPSHOT_A = "wiscourse:qcache:v1:user-A";
+const listKey = snapshotKeyFor(api.courses.list, {})!;
+function save(owner: string, data: unknown = [`${owner} saved`]) {
+  const store = new QuerySnapshotStore(owner);
+  store.set(listKey, data);
+  store.flushNow();
+  store.dispose();
+}
+const NO_USER = { isSignedIn: false, userId: null, sessionId: null, sessionClaims: null };
+function clerkLoading() {
+  Object.assign(clerk, { status: "loading", isLoaded: false, loaded: false, isSignedIn: undefined, userId: undefined, sessionId: undefined, sessionClaims: undefined });
+}
+function clerkReports(state: Partial<typeof clerk>) {
+  Object.assign(clerk, { status: "ready", isLoaded: true, loaded: true }, state);
+}
+const userA = { isSignedIn: true, userId: "user-A", sessionId: "session-A", sessionClaims: { aud: "convex" } };
+const userB = { isSignedIn: true, userId: "user-B", sessionId: "session-B", sessionClaims: { aud: "convex" } };
+
+let mounts = 0;
+let shown: string[] = [];
+let startUpload: ReturnType<typeof useOwnerBoundUploads>;
+function Saved() {
+  const text = JSON.stringify(useSavedQuery(api.courses.list, {}) ?? null);
+  const start = useOwnerBoundUploads();
+  useEffect(() => { startUpload = start; }, [start]);
+  useEffect(() => { mounts += 1; }, []);
+  useEffect(() => { shown.push(text); }, [text]);
+  return <><p data-testid="saved">{text}</p><Draft /></>;
+}
+const savedApp = (strict = false) => {
+  const app = <AuthProvider url="https://test.convex.cloud" createClient={createClient}><Saved /></AuthProvider>;
+  return strict ? <StrictMode>{app}</StrictMode> : app;
+};
+const savedText = () => screen.queryByTestId("saved")?.textContent;
+
+describe("restoring saved data before Clerk loads", () => {
+  beforeEach(() => {
+    mounts = 0;
+    shown = [];
+    clerkLoading();
+  });
+  afterEach(() => { document.cookie = "__client_uat=; max-age=0"; document.cookie = "__client_uat_AbC-12_x=; max-age=0"; });
+
+  it.each([false, true])("keeps one mounted app and sends everything as the owner (StrictMode %s)", async (strict) => {
+    save("user-A");
+    server.results.set("courses:list", ["live"]);
+    const view = render(savedApp(strict));
+    expect(savedText()).toContain("user-A saved");
+    const node = screen.getByTestId("saved");
+    const mounted = mounts;
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "typed early" } });
+    void client.mutation(api.todos.createLocal, { title: "Queued" }).catch(() => {});
+    void client.action(api.credentials.connect, { token: "x" } as never).catch(() => {});
+    // Past the SDK's 60 s inactivity reconnect, which forgets that it was paused.
+    await elapse(130);
+    expect(server.sockets).toEqual([]);
+    expect(savedText()).toContain("user-A saved");
+
+    clerkReports(userA);
+    view.rerender(savedApp(strict));
+    await advance(100);
+    expect(savedText()).toContain("live");
+    expect(screen.getByTestId("saved")).toBe(node);
+    expect(mounts).toBe(mounted);
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("typed early");
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+    expect(server.mutationOwners).toEqual(["user-A"]);
+    expect(server.messages.filter(m => m.type === "Action")).toHaveLength(1);
+    await elapse(5);
+    expect(localStorage.getItem(SNAPSHOT_A)).toContain("live");
+
+    clerkReports({ sessionId: "session-A2" });
+    view.rerender(savedApp(strict));
+    await advance(100);
+    expect(mounts).toBeGreaterThan(mounted);
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("drops the saved data and the queue when Clerk reports another user", async () => {
+    save("user-A");
+    const view = render(savedApp());
+    void client.mutation(api.todos.createLocal, { title: "A's" }).catch(() => {});
+    void client.action(api.credentials.connect, { token: "x" } as never).catch(() => {});
+    shown = [];
+    clerkReports(userB);
+    view.rerender(savedApp());
+    expect(document.body.textContent).not.toContain("user-A");
+    await elapse(5);
+    expect(savedText()).toBe("null");
+    expect(shown.join()).not.toContain("user-A");
+    expect(localStorage.getItem(SNAPSHOT_A)).toBeNull();
+    expect(server.messages.filter(m => m.type === "Mutation" || m.type === "Action")).toEqual([]);
+    expect(server.messages.filter(m => m.type === "Authenticate").map(m => m.value && subjectOf(m.value))).not.toContain("user-A");
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("removes and wipes the saved data when Clerk reports no user", async () => {
+    save("user-A");
+    const view = render(savedApp());
+    expect(savedText()).toContain("user-A");
+    clerkReports(NO_USER);
+    view.rerender(savedApp());
+    expect(savedText()).toBeUndefined();
+    await elapse(70);
+    expect(localStorage.getItem(SNAPSHOT_A)).toBeNull();
+    expect(server.sockets).toEqual([]);
+  });
+
+  it.each([
+    ["Clerk recorded a sign-out", () => { save("user-A"); document.cookie = "__client_uat=0"; }],
+    ["Clerk recorded a sign-out under a suffix", () => { save("user-A"); document.cookie = "__client_uat=17"; document.cookie = "__client_uat_AbC-12_x=0"; }],
+    ["two owners have snapshots", () => { save("user-A"); save("user-B"); }],
+    ["the snapshot expired", () => { save("user-A"); vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000); }],
+    ["the snapshot is corrupt", () => { localStorage.setItem(SNAPSHOT_A, "{"); }],
+    ["there is no snapshot", () => {}],
+  ])("waits for Clerk when %s", async (_, arrange) => {
+    arrange();
+    const view = render(savedApp());
+    await elapse(5);
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(shown).toEqual([]);
+    expect(clients).toEqual([]);
+    // Then it signs in as before.
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(savedText()).toBeDefined();
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("restores for a signed-in Clerk cookie", () => {
+    save("user-A");
+    document.cookie = "__client_uat=1760000000";
+    render(savedApp());
+    expect(savedText()).toContain("user-A saved");
+  });
+
+  it("leaves the app before anything goes out when the backend refuses the owner's auth", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    save("user-A");
+    server.setConfirmAuth(false);
+    const view = render(savedApp());
+    void client.mutation(api.todos.createLocal, { title: "Queued" }).catch(() => {});
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(savedText()).toContain("user-A saved");
+    for (let n = 0; n < 4; n++) {
+      act(() => server.latest().rejectSession(true));
+      await advance(100);
+    }
+    expect(savedText()).toBeUndefined();
+    await elapse(60);
+    expect(savedText()).toBeUndefined();
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("falls back to the recovery screen when the first token fails, and restarts stalled auth only behind it", async () => {
+    save("user-A");
+    const view = render(savedApp());
+    clerk.getToken.mockRejectedValue(Object.assign(new Error("expired"), { status: 401 }));
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    expect(screen.getByRole("status").textContent).toContain("Your session ended");
+    expect(savedText()).toBeUndefined();
+    view.unmount();
+
+    clerkLoading();
+    clerk.getToken.mockImplementation(async () => tokenFor("user-A"));
+    server.setConfirmAuth(false);
+    const stalled = render(savedApp());
+    clerkReports(userA);
+    stalled.rerender(savedApp());
+    await elapse(9);
+    expect(savedText()).toContain("user-A saved");
+    await elapse(2);
+    expect(savedText()).toBeUndefined();
+    await elapse(60);
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("keeps the saved data through a socket dropped before auth is confirmed", async () => {
+    save("user-A");
+    server.setConfirmAuth(false);
+    const view = render(savedApp());
+    clerkReports(userA);
+    view.rerender(savedApp());
+    await advance(100);
+    server.setConfirmAuth(true);
+    server.results.set("courses:list", ["live"]);
+    act(() => server.latest().close());
+    await flush();
+    expect(savedText()).toContain("user-A saved");
+    await elapse(5);
+    expect(server.sockets).toHaveLength(2);
+    expect(savedText()).toContain("live");
+    expect(mounts).toBe(1);
+    expect(anonymousFrames(server.sockets)).toEqual([]);
+  });
+
+  it("never saves a result the server did not return to the owner", async () => {
+    save("user-A");
+    render(savedApp());
+    act(() => {
+      void client.mutation(api.todos.createLocal, { title: "x" }, {
+        optimisticUpdate: store => store.setQuery(api.courses.list, {}, ["optimistic"] as never),
+      }).catch(() => {});
+    });
+    await elapse(5);
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(savedText()).toContain("optimistic");
+    expect(localStorage.getItem(SNAPSHOT_A)).toContain("user-A saved");
+    expect(localStorage.getItem(SNAPSHOT_A)).not.toContain("optimistic");
+  });
+
+  it("uploads nothing until Clerk confirms the owner", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+    // Like Clerk's, answers only once it has loaded.
+    let loaded = () => {};
+    const ready = new Promise<void>(resolve => { loaded = resolve; });
+    clerk.getToken.mockImplementation(async () => { await ready; return tokenFor(clerk.userId!); });
+    save("user-A");
+    const view = render(savedApp());
+    const upload = startUpload().upload(new File(["x"], "a.txt"));
+    const failed = expect(upload).rejects.toThrow("Your account changed");
+    await elapse(5);
+    expect(fetched).not.toHaveBeenCalled();
+    clerkReports(userB);
+    view.rerender(savedApp());
+    loaded();
+    await advance(100);
+    await failed;
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it("explains a Clerk that never loads or an offline start, but not a normal one", async () => {
+    save("user-A");
+    render(savedApp());
+    await elapse(3);
+    expect(screen.queryByRole("status")).toBeNull();
+    await elapse(2);
+    expect(screen.getByRole("status").textContent).toContain("We couldn't confirm your sign-in. Showing saved data.");
+    expect(savedText()).toContain("user-A saved");
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event("offline")); });
+    await elapse(5);
+    expect(screen.getByRole("status").textContent).toBe("You're offline. Showing saved data.");
+  });
+
+  it("reads and writes what-if scores under the restored owner", async () => {
+    save("user-A");
+    localStorage.setItem("whatif:user-A:1", JSON.stringify({ 7: 80 }));
+    let whatIf: ReturnType<typeof useWhatIf>;
+    function WhatIf() {
+      const value = useWhatIf(1);
+      useEffect(() => { whatIf = value; });
+      return null;
+    }
+    const app = () => <AuthProvider url="https://test.convex.cloud" createClient={createClient}><WhatIf /></AuthProvider>;
+    const view = render(app());
+    act(() => whatIf.set(8, 90));
+    clerkReports(userA);
+    view.rerender(app());
+    await elapse(1);
+    expect(JSON.parse(localStorage.getItem("whatif:user-A:1")!)).toEqual({ 7: 80, 8: 90 });
+    expect(localStorage.getItem("whatif:anon:1")).toBeNull();
+  });
 });

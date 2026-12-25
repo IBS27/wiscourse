@@ -43,7 +43,9 @@ export function ConnectionBanner({ auth = null }: { auth?: AuthNotice | null }) 
       >
         <WifiOff className="size-[13px] shrink-0 text-ink-3" />
         <span role="status">
-          {kind === "offline" ? "You're offline. Showing saved data; changes send when you reconnect."
+          {/* Clerk may need a reload to come back, so promise nothing about changes. */}
+          {kind === "offline" && auth?.kind === "session" ? "You're offline. Showing saved data."
+            : kind === "offline" ? "You're offline. Showing saved data; changes send when you reconnect."
             : kind === "expired" ? "Your session ended. Sign in again to keep working."
               : kind === "unverified" ? "We couldn't verify your account. Showing saved data."
                 : kind === "session" ? "We couldn't confirm your sign-in. Showing saved data."

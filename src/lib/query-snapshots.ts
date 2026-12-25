@@ -65,11 +65,59 @@ export function snapshotKeyFor(
   return JSON.stringify([name, convexToJson(args as Record<string, Value>)]);
 }
 
+/** The unexpired entries stored under `storageKey`; empty for a missing or corrupt snapshot. */
+function readEntries(storage: Storage, storageKey: string): Map<string, StoredEntry> {
+  const entries = new Map<string, StoredEntry>();
+  try {
+    const raw = storage.getItem(storageKey);
+    if (!raw) return entries;
+    const parsed = JSON.parse(raw) as Partial<StoredEnvelope>;
+    if (parsed.v !== VERSION || !parsed.entries || typeof parsed.entries !== "object") return entries;
+    const cutoff = Date.now() - MAX_TTL_MS;
+    for (const [key, entry] of Object.entries(parsed.entries)) {
+      if (entry && typeof entry.at === "number" && entry.at >= cutoff && entry.data !== undefined) {
+        entries.set(key, entry);
+      }
+    }
+  } catch {
+    /* ignore corrupt snapshot */
+  }
+  return entries;
+}
+
+// Clerk's own record of a signed-out browser, readable before Clerk loads. It
+// also writes a copy named with a suffix of the publishable key. Another Clerk
+// app on this domain can set either; any zero skips the restore.
+const SIGNED_OUT_COOKIE = /(?:^|;\s*)__client_uat(?:_[^=;]+)?=0(?:;|$)/;
+
+/**
+ * The owner whose saved data may be shown before Clerk loads: the only one
+ * with a snapshot here, if any of it is unexpired and Clerk has not recorded a
+ * sign-out. A guess until Clerk reports.
+ */
+export function snapshotOwner(): string | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  try {
+    if (SIGNED_OUT_COOKIE.test(document.cookie)) return null;
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i))
+      .filter((k) => k !== null && k.startsWith(PREFIX)) as string[];
+    if (keys.length !== 1 || readEntries(storage, keys[0]).size === 0) return null;
+    return keys[0].slice(PREFIX.length) || null;
+  } catch {
+    return null;
+  }
+}
+
+// Counts full wipes. A store from before one never writes its entries back.
+let wipes = 0;
+
 /**
  * Removes every cached query snapshot belonging to another user (or all
  * snapshots when `owner === null`). Mirrors `forgetKeptDrafts`.
  */
 export function forgetQuerySnapshots(owner: string | null): void {
+  if (owner === null) wipes += 1;
   const storage = getStorage();
   if (!storage) return;
   const keepKey = owner !== null ? `${PREFIX}${owner}` : null;
@@ -89,38 +137,28 @@ export function forgetQuerySnapshots(owner: string | null): void {
 
 export class QuerySnapshotStore {
   private readonly storageKey: string;
-  private readonly entries = new Map<string, StoredEntry>();
+  private entries = new Map<string, StoredEntry>();
   private readonly serializedLen = new Map<string, number>();
   private dirty = false;
-  private detached = false;
+  private detached = true;
+  private readonly bornAt = wipes;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private idleHandle: number | null = null;
   private readonly onPageHide = () => this.flushNow();
 
   constructor(owner: string) {
     this.storageKey = `${PREFIX}${owner}`;
-    this.hydrate();
-    if (typeof window !== "undefined") {
-      window.addEventListener("pagehide", this.onPageHide);
-    }
+    this.attach();
   }
 
-  private hydrate(): void {
+  /** Called per effect setup: StrictMode disposes of a store that stays in use. */
+  attach(): void {
+    if (!this.detached) return;
+    this.detached = false;
     const storage = getStorage();
-    if (!storage) return;
-    try {
-      const raw = storage.getItem(this.storageKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<StoredEnvelope>;
-      if (parsed.v !== VERSION || !parsed.entries || typeof parsed.entries !== "object") return;
-      const cutoff = Date.now() - MAX_TTL_MS;
-      for (const [key, entry] of Object.entries(parsed.entries)) {
-        if (entry && typeof entry.at === "number" && entry.at >= cutoff && entry.data !== undefined) {
-          this.entries.set(key, entry);
-        }
-      }
-    } catch {
-      /* ignore corrupt snapshot */
+    if (storage) this.entries = readEntries(storage, this.storageKey);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", this.onPageHide);
     }
   }
 
@@ -160,7 +198,7 @@ export class QuerySnapshotStore {
   }
 
   flushNow(): void {
-    if (this.detached || !this.dirty) return;
+    if (this.detached || !this.dirty || this.bornAt !== wipes) return;
     const storage = getStorage();
     if (!storage) return;
     this.dirty = false;

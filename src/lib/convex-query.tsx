@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode,
@@ -44,6 +45,7 @@ class QueryCacheRegistry {
   private readonly maxIdle: number;
   private readonly snapshots: QuerySnapshotStore | null;
   private idleCount = 0;
+  private recording = true;
 
   constructor(
     convex: ConvexReactClient,
@@ -62,8 +64,13 @@ class QueryCacheRegistry {
     return this.snapshots.get<T>(snapshotKey);
   }
 
+  /** Off while results may not come from the owner's authenticated connection. */
+  setRecording(recording: boolean): void {
+    this.recording = recording;
+  }
+
   recordSnapshot(snapshotKey: string | null, data: unknown): void {
-    if (snapshotKey === null || this.snapshots === null || data === undefined) return;
+    if (!this.recording || snapshotKey === null || this.snapshots === null || data === undefined) return;
     this.snapshots.set(snapshotKey, data);
   }
 
@@ -132,6 +139,10 @@ class QueryCacheRegistry {
     this.scheduleEviction(queryKey, entry);
   }
 
+  attach(): void {
+    this.snapshots?.attach();
+  }
+
   dispose(): void {
     for (const entry of this.queries.values()) {
       if (entry.evictTimer !== null) clearTimeout(entry.evictTimer);
@@ -179,11 +190,14 @@ const QueryCacheContext = createContext<QueryCacheRegistry | null>(null);
 export function ConvexQueryCacheProvider({
   children,
   owner,
+  restoring = false,
   expirationMs = DEFAULT_EXPIRATION_MS,
   maxIdle = DEFAULT_MAX_IDLE,
 }: {
   children: ReactNode;
   owner?: string;
+  /** Showing snapshots before auth: nothing is recorded, not even optimistic results. */
+  restoring?: boolean;
   expirationMs?: number;
   maxIdle?: number;
 }) {
@@ -192,7 +206,12 @@ export function ConvexQueryCacheProvider({
     () => new QueryCacheRegistry(convex, expirationMs, maxIdle, owner),
     [convex, expirationMs, maxIdle, owner],
   );
-  useEffect(() => () => registry.dispose(), [registry]);
+  // A layout effect, so it precedes the effects that record this commit's results.
+  useLayoutEffect(() => { registry.setRecording(!restoring); }, [registry, restoring]);
+  useEffect(() => {
+    registry.attach();
+    return () => registry.dispose();
+  }, [registry]);
   return <QueryCacheContext value={registry}>{children}</QueryCacheContext>;
 }
 

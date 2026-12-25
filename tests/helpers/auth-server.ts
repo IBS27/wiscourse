@@ -3,8 +3,9 @@
 type Version = { querySet: number; identity: number; ts: string };
 export type ClientMessage =
   | { type: "Authenticate"; tokenType: "User" | "None"; value?: string; baseVersion: number }
-  | { type: "ModifyQuerySet"; newVersion: number; modifications: { type: "Add" | "Remove" }[] }
+  | { type: "ModifyQuerySet"; newVersion: number; modifications: { type: "Add" | "Remove"; queryId: number; udfPath?: string }[] }
   | { type: "Mutation"; udfPath: string; args: unknown[]; requestId: number }
+  | { type: "Action"; udfPath: string; requestId: number }
   | { type: "Connect" };
 
 export function createAuthServer() {
@@ -12,6 +13,8 @@ export function createAuthServer() {
   const sockets: Socket[] = [];
   // The identity each mutation arrived under; null is anonymous.
   const mutationOwners: (string | null)[] = [];
+  // What each query answers, by path. Others never answer.
+  const results = new Map<string, unknown>();
   let confirmAuth = true;
   class Socket {
     onopen: (() => void) | null = null;
@@ -25,6 +28,7 @@ export function createAuthServer() {
     private authBase = 0;
     private version: Version = { querySet: 0, identity: 0, ts: "AAAAAAAAAAA=" };
     private next = { ...this.version };
+    private answers: unknown[] = [];
     private scheduled = false;
     constructor() {
       sockets.push(this);
@@ -41,6 +45,11 @@ export function createAuthServer() {
         this.next.identity = message.baseVersion + 1;
       } else if (message.type === "ModifyQuerySet") {
         this.next.querySet = message.newVersion;
+        for (const { type, queryId, udfPath = "" } of message.modifications) {
+          if (type === "Add" && results.has(udfPath)) {
+            this.answers.push({ type: "QueryUpdated", queryId, value: results.get(udfPath), logLines: [], journal: null });
+          }
+        }
       } else if (message.type === "Mutation") {
         mutationOwners.push(this.subject);
         // Like convex/lib/auth.ts: an anonymous write fails for good.
@@ -55,7 +64,7 @@ export function createAuthServer() {
           this.scheduled = false;
           if (this.closed) return;
           this.onmessage?.({ data: JSON.stringify({
-            type: "Transition", startVersion: this.version, endVersion: this.next, modifications: [],
+            type: "Transition", startVersion: this.version, endVersion: this.next, modifications: this.answers.splice(0),
           }) });
           this.version = { ...this.next };
         });
@@ -79,6 +88,7 @@ export function createAuthServer() {
     WebSocket: Socket as unknown as typeof WebSocket,
     messages,
     mutationOwners,
+    results,
     sockets,
     setConfirmAuth: (value: boolean) => { confirmAuth = value; },
     latest: () => sockets.at(-1)!,
@@ -94,7 +104,7 @@ export function anonymousFrames(sockets: { sent: ClientMessage[] }[]): ClientMes
     let owned = false;
     return socket.sent.filter((message) => {
       if (message.type === "Authenticate") owned = message.tokenType === "User";
-      if (message.type === "Mutation") return !owned;
+      if (message.type === "Mutation" || message.type === "Action") return !owned;
       return message.type === "ModifyQuerySet" && !owned && message.modifications.some(change => change.type === "Add");
     });
   });

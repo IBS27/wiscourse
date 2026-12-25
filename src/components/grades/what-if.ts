@@ -3,12 +3,12 @@
  * kept in this browser only. Canvas is never written, and the edits survive
  * a reload so a plan made on Monday is still there on Friday.
  *
- * The key carries the Clerk user id: two students on one laptop must never
+ * The key carries the session owner's Clerk user id: two students on one laptop must never
  * inherit each other's hypotheticals.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAuth } from "@clerk/clerk-react";
+import { useOwnerLifetime } from "@/lib/owner-session";
 
 function storageKey(userId: string | null | undefined, courseCanvasId: number): string {
   return `whatif:${userId ?? "anon"}:${courseCanvasId}`;
@@ -63,7 +63,8 @@ export interface WhatIf {
  * a deleted assignment can never show up as an unattributable edit.
  */
 export function useWhatIf(courseCanvasId: number, known?: ReadonlySet<number>): WhatIf {
-  const { userId } = useAuth();
+  // Not Clerk's current user: it reports none while saved data is restored.
+  const userId = useOwnerLifetime()?.owner;
   const key = storageKey(userId, courseCanvasId);
   const [stored, setStored] = useState(() => read(key));
   const [version, setVersion] = useState(0);
