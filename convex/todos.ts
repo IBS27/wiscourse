@@ -27,12 +27,9 @@ import {
 import type { Doc, Id } from "./_generated/dataModel";
 import { subtask, todoCanvasKind, todoRef } from "./schema";
 import { requireUserId } from "./lib/auth";
-import { DAY_MS } from "./lib/time";
+import { inTodoWindow, LIST_BUCKET_MS, TODO_FUTURE_MS, TODO_PAST_MS } from "./lib/listWindows";
 import { bumpIcsRevision } from "./lib/projections";
 import { activeCourseIds } from "./lib/courses";
-
-const DEFAULT_PAST_MS = 30 * DAY_MS;
-const DEFAULT_FUTURE_MS = 120 * DAY_MS;
 
 type TodoCanvasKind = Infer<typeof todoCanvasKind>;
 
@@ -257,8 +254,8 @@ export async function buildList(
   preloaded?: { compact?: boolean; activeIds?: Set<number> },
 ): Promise<TodoItem[]> {
   const now = args.now ?? Date.now();
-  const from = args.from ?? now - DEFAULT_PAST_MS;
-  const to = args.to ?? now + DEFAULT_FUTURE_MS;
+  const from = args.from ?? now - TODO_PAST_MS;
+  const to = args.to ?? now + TODO_FUTURE_MS;
 
   const compact = preloaded?.compact ?? (await compactListsEnabled(ctx));
 
@@ -293,10 +290,7 @@ export async function buildList(
       for (const entry of snap.items) {
         const key = `${entry.kind}:${entry.canvasId}`;
         const todo = canvasPlanMap.get(key);
-        const inWindow = entry.dueAt !== undefined && entry.dueAt >= from && entry.dueAt <= to;
-        const hasVisiblePlan =
-          todo !== undefined && (todo.doneAt === undefined || todo.doneAt >= from);
-        if (!inWindow && !hasVisiblePlan) continue;
+        if (!inTodoWindow(entry.dueAt, todo, from, to)) continue;
         if (seen !== undefined) seen.add(key);
         items.push({
           key,
@@ -426,7 +420,9 @@ export const list = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return [];
-    return await buildList(ctx, identity.subject, args);
+    // `now` may be a full bucket old: reach far enough ahead to cover it.
+    const slack = args.now === undefined ? {} : { to: args.now + TODO_FUTURE_MS + LIST_BUCKET_MS };
+    return await buildList(ctx, identity.subject, { ...slack, ...args });
   },
 });
 
