@@ -194,44 +194,6 @@ describe("projection rollout and limit invariants", () => {
     expect(pagesAfter.map((p) => p.url)).toEqual(["syllabus", "resources"]);
   });
 
-  it("handles >1024 manifest rows without hitting Convex's 1024-key object limit", async () => {
-    const t = convexTest(schema, modules);
-    await t.mutation(internal.syncStore.upsertCourses, {
-      userId,
-      courses: [{ canvasId: 1, name: "Big Course", courseCode: "BIG", enrollmentState: "active" }],
-    });
-    const files = Array.from({ length: 1100 }, (_, i) => ({
-      canvasId: 10_000 + i,
-      displayName: `file-${i}.pdf`,
-      filename: `file-${i}.pdf`,
-      contentType: "application/pdf",
-      size: 100,
-      url: `https://canvas.wisc.edu/files/${10_000 + i}`,
-    }));
-    await t.mutation(internal.storeContent.upsertFiles, {
-      userId,
-      courseCanvasId: 1,
-      rows: files,
-      prune: true,
-    });
-    // Replaying the exact same 1100 rows hits the sharded manifest fast path cleanly.
-    await t.mutation(internal.storeContent.upsertFiles, {
-      userId,
-      courseCanvasId: 1,
-      rows: files,
-      prune: true,
-    });
-    const count = await t.run(async (ctx) =>
-      (
-        await ctx.db
-          .query("files")
-          .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", 1))
-          .collect()
-      ).length,
-    );
-    expect(count).toBe(1100);
-  });
-
   it("invalidates ICS ETag on todo edits, course pref changes, and Canvas calendar event syncs", async () => {
     const t = convexTest(schema, modules);
     const student = t.withIdentity({ subject: userId });

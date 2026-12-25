@@ -41,20 +41,20 @@ it("pins all-day events to campus time and clips blocks running past midnight in
   });
   expect(abroad.get("2026-09-07")!.allDay.map((e) => e._id)).toEqual(["e1"]);
 
+  // 16:00-20:00 in Chicago is 23:00-03:00 in Berlin: the block stays on its
+  // starting day and is clipped at midnight instead of wrapping to 03:00.
   const late = buildDayModels({
     days: ["2026-09-10"],
     todos: [],
     events: [],
     meetings: [{
       meetingId: "m9" as Id<"courseMeetings">, courseCanvasId: 1, kind: "seminar", day: "2026-09-10",
-      startAt: at("2026-09-10", 18 * 60), endAt: at("2026-09-10", 20 * 60),
+      startAt: at("2026-09-10", 16 * 60), endAt: at("2026-09-10", 20 * 60),
     }],
     zone: "Europe/Berlin",
     courseLabel: () => undefined,
   });
-  for (const b of [...late.values()].flatMap((m) => m.blocks)) {
-    expect(b.endMinute).toBeGreaterThan(b.startMinute);
-  }
+  expect(late.get("2026-09-10")!.blocks.map((b) => [b.startMinute, b.endMinute])).toEqual([[23 * 60, 24 * 60]]);
 });
 
 it("spans multi-day events across days without spilling events ending at midnight", () => {
