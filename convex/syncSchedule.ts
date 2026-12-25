@@ -13,6 +13,7 @@ import { requireUserId } from "./lib/auth";
 import {
   ACTIVE_WINDOW_MS,
   HEARTBEAT_DEDUPE_MS,
+  isDormant,
   nextTripwireAt,
 } from "./lib/syncCadence";
 
@@ -58,6 +59,21 @@ async function dispatchNow(ctx: MutationCtx, userId: string): Promise<void> {
   await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, { userId });
 }
 
+/**
+ * Tells status queries that probes are due on the active cadence again, from
+ * now. A dormant user's last sync is up to six hours old when they return;
+ * without this the client would call sync delayed until the probe lands.
+ * Only dormant returns write here, so heartbeats still never re-run status
+ * queries otherwise, and a stuck sync cannot be hidden by frequent returns.
+ */
+async function markReturned(ctx: MutationCtx, userId: string, activeUntil: number): Promise<void> {
+  const state = await ctx.db
+    .query("syncState")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (state !== null) await ctx.db.patch(state._id, { scheduleActiveUntil: activeUntil });
+}
+
 /** Sent by an open, in-use client at most every HEARTBEAT_MS. */
 export const heartbeat = mutation({
   args: {},
@@ -75,6 +91,7 @@ export const heartbeat = mutation({
         .unique();
       if (credential?.status === "active") {
         await ctx.db.insert("syncSchedule", { userId, dueAt: now, activeUntil });
+        await markReturned(ctx, userId, activeUntil);
         await dispatchNow(ctx, userId);
       }
       return null;
@@ -90,6 +107,7 @@ export const heartbeat = mutation({
     const promoted = Math.max(now, nextTripwireAt(row.lastDispatchedAt ?? 0, activeUntil));
     const dueAt = Math.min(row.dueAt, promoted);
     await ctx.db.patch(row._id, { activeUntil, dueAt });
+    if (isDormant(now, row.activeUntil ?? row._creationTime)) await markReturned(ctx, userId, activeUntil);
     if (dueAt <= now) await dispatchNow(ctx, userId);
     return null;
   },

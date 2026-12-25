@@ -129,6 +129,7 @@ export const status = query({
         ? {
             status: syncState.status,
             lastTripwireAt: syncState.lastTripwireAt,
+            scheduleActiveUntil: syncState.scheduleActiveUntil,
             lastDeltaSyncAt: syncState.lastDeltaSyncAt,
             lastFullSyncAt: syncState.lastFullSyncAt,
             lastError: syncState.lastError,
