@@ -85,11 +85,15 @@ function Calendar() {
   const [meetingsFor, setMeetingsFor] = useDraft<number | "any" | null>("calendar:meetings", null);
   const [subscribing, setSubscribing] = useState(false);
 
-  const days = useMemo(
-    () => (view === "month" ? monthDays(anchor) : calendarWeekDays(anchor)),
-    [view, anchor],
-  );
-  const { models, meetings, loading } = useCalendarData({ days });
+  const pages = useMemo(() => {
+    const page = (delta: number) =>
+      view === "month"
+        ? monthDays(shiftMonth(anchor, delta))
+        : calendarWeekDays(addDays(anchor, delta * 7));
+    return { days: page(0), near: [page(-1), page(1)] };
+  }, [view, anchor]);
+  const { days } = pages;
+  const { models, meetings, loading } = useCalendarData(pages);
 
   const go = useCallback(
     (next: { view?: CalendarView; date?: string }) => {
