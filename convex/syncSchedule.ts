@@ -3,6 +3,8 @@
 // its cost follows the users it probes, not the users who exist. Client
 // heartbeats mark a user active: probes then run every two minutes instead of
 // fifteen, and a return from idle probes at once instead of on the next tick.
+// A user away for more than a day is probed hourly, more than a week every
+// six hours (see lib/syncCadence.ts).
 
 import { v } from "convex/values";
 import { internalMutation, mutation, type MutationCtx } from "./_generated/server";
@@ -85,7 +87,7 @@ export const heartbeat = mutation({
     }
     // Back from idle: probe now, unless one ran moments ago. Reached at most
     // once per lapse of the active window, so a client cannot spam Canvas.
-    const promoted = Math.max(now, nextTripwireAt(row.lastDispatchedAt ?? 0, true));
+    const promoted = Math.max(now, nextTripwireAt(row.lastDispatchedAt ?? 0, activeUntil));
     const dueAt = Math.min(row.dueAt, promoted);
     await ctx.db.patch(row._id, { activeUntil, dueAt });
     if (dueAt <= now) await dispatchNow(ctx, userId);
