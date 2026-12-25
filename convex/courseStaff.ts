@@ -13,6 +13,34 @@ import { internal } from "./_generated/api";
 import { courseText } from "./lib/courseSource";
 import { identifyInstructors } from "./lib/instructorEvidence";
 import schema, { instructorFields } from "./schema";
+const SUMMARY_CURSOR = "summaries:";
+/** Which pages feed instructor identification; shared by the `pages` and `pageSummaries` paths. */
+function isStaffSource(p: {
+  published: boolean;
+  lockedForUser?: boolean;
+  contentUnavailable?: boolean;
+  isFrontPage: boolean;
+  title: string;
+  url: string;
+}): boolean {
+  return Boolean(
+    p.published &&
+      !p.lockedForUser &&
+      !p.contentUnavailable &&
+      (p.isFrontPage ||
+        /syllabus|contact|instructor|course.information|teaching/i.test(
+          p.title + " " + p.url,
+        )),
+  );
+}
+type SourceKey = { createdAt: number; id: string };
+function compareKeys(a: SourceKey, b: SourceKey): number {
+  return a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+function summaryKey(raw: string): SourceKey {
+  const split = raw.indexOf(":");
+  return { createdAt: Number(raw.slice(0, split)), id: raw.slice(split + 1) };
+}
 export const sources = internalQuery({
   args: {
     userId: v.string(),
@@ -25,6 +53,49 @@ export const sources = internalQuery({
     done: v.boolean(),
   }),
   handler: async (ctx, args) => {
+    const scope = { userId: args.userId, courseCanvasId: args.courseCanvasId };
+    // A summary cursor keeps a drain on the path it started on.
+    let summaryPath = args.cursor?.startsWith(SUMMARY_CURSOR) ?? false;
+    if (args.cursor === null) {
+      const hubMeta = await ctx.db
+        .query("courseHubMeta")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", scope.userId).eq("courseCanvasId", scope.courseCanvasId),
+        )
+        .unique();
+      summaryPath = hubMeta?.pageSummariesReady === true;
+    }
+    if (summaryPath) {
+      // Bodies are only read for the few pages whose summary matches.
+      const summaries = await ctx.db
+        .query("pageSummaries")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", scope.userId).eq("courseCanvasId", scope.courseCanvasId),
+        )
+        .collect();
+      const after = args.cursor ? summaryKey(args.cursor.slice(SUMMARY_CURSOR.length)) : null;
+      // Same order as the `pages.by_user_course` scan below: creation time, then id.
+      const candidates = summaries
+        .filter(isStaffSource)
+        .map((s) => ({ createdAt: s.sourceCreatedAt, id: s.sourceId }))
+        .filter((c) => after === null || compareKeys(c, after) > 0)
+        .sort(compareKeys);
+      const texts: string[] = [];
+      let bytes = 0;
+      let taken = 0;
+      while (taken < candidates.length && bytes < 1_000_000) {
+        const source = await ctx.db.get(candidates[taken++].id);
+        if (source === null || !isStaffSource(source)) continue;
+        bytes += source.body?.length ?? 0;
+        texts.push(courseText(source.body ?? "", args.courseCanvasId));
+      }
+      const last = candidates[taken - 1];
+      return {
+        text: texts.join("\n"),
+        cursor: last ? `${SUMMARY_CURSOR}${last.createdAt}:${last.id}` : (args.cursor ?? ""),
+        done: taken === candidates.length,
+      };
+    }
     const page = await ctx.db
       .query("pages")
       .withIndex("by_user_course", (q) =>
@@ -37,16 +108,7 @@ export const sources = internalQuery({
       });
     return {
       text: page.page
-        .filter(
-          (p) =>
-            p.published &&
-            !p.lockedForUser &&
-            !p.contentUnavailable &&
-            (p.isFrontPage ||
-              /syllabus|contact|instructor|course.information|teaching/i.test(
-                p.title + " " + p.url,
-              )),
-        )
+        .filter(isStaffSource)
         .map((p) => courseText(p.body ?? "", args.courseCanvasId))
         .join("\n"),
       cursor: page.continueCursor,
