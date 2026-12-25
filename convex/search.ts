@@ -31,7 +31,7 @@ export const index = query({
         .withIndex("by_user_course", (q) => q.eq("userId", userId))
         .paginate({
           ...args.paginationOpts,
-          numItems: Math.min(args.paginationOpts.numItems, 200),
+          numItems: Math.min(args.paginationOpts.numItems, 1000),
         }),
       ctx.db
         .query("canvasCredentials")
