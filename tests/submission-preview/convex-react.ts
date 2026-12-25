@@ -1,6 +1,6 @@
 // Stands in for `convex/react` in the preview: queries poll the mock backend,
 // mutations post to it. Same hook signatures the rendered components use.
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
@@ -73,7 +73,8 @@ function useCall<Fn extends FunctionReference<"mutation" | "action">>(type: "mut
 }
 
 export function useMutation<Mutation extends FunctionReference<"mutation">>(mutation: Mutation) {
-  return useCall("mutation", mutation);
+  const run = useCall("mutation", mutation);
+  return useMemo(() => Object.assign((args?: unknown) => run(args), { withOptimisticUpdate: () => run }), [run]);
 }
 
 export function useAction<Action extends FunctionReference<"action">>(action: Action) {

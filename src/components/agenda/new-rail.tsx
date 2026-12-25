@@ -1,11 +1,10 @@
 import { useInboxFeed } from "@/lib/list-queries";
-import { useMutation } from "convex/react";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
-import { api } from "../../../convex/_generated/api";
 import type { FeedItem } from "../../../convex/inbox";
 import { CourseTag, SectionCount } from "@/components/app/bits";
 import { formatAgo } from "@/lib/dates";
+import { useMarkAllSeen, useMarkSeen } from "@/lib/optimistic-seen";
 import { feedSeenKind, feedStatus, feedTitle, groupFeed } from "@/lib/feed";
 import { FEED_ROW, RAIL_FEED_ROW } from "./feed-row";
 import { courseStyle, useCourses } from "@/lib/hooks";
@@ -78,7 +77,7 @@ export function FeedCard({
   rail?: boolean;
 }) {
   const { label, color } = useCourses();
-  const markSeen = useMutation(api.seenState.markSeen);
+  const markSeen = useMarkSeen();
 
   return (
     <a
@@ -112,7 +111,7 @@ const RAIL_LIMIT = 8;
 
 export function NewRail({ todayKey, now }: { todayKey: string; now: number }) {
   const feed = useInboxFeed();
-  const markAll = useMutation(api.inbox.markAllSeen);
+  const markAll = useMarkAllSeen();
   const unseen = feed?.filter((f) => !f.seen) ?? [];
   const groups = groupFeed((feed ?? []).slice(0, RAIL_LIMIT), todayKey, now);
 

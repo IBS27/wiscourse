@@ -1,8 +1,6 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useMediaQuery } from "@/lib/clock";
-import { useMutation } from "convex/react";
-import { api } from "../../convex/_generated/api";
 import type { FeedItem } from "../../convex/inbox";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { CheckCheck, Inbox } from "lucide-react";
@@ -13,6 +11,7 @@ import { InboxRow } from "@/components/inbox/row";
 import { DetailEmpty, DetailLoading, InboxDetail } from "@/components/inbox/detail";
 import { parseInboxSearch, type InboxSearch } from "@/components/inbox/search";
 import { feedSeenKind, groupFeed } from "@/lib/feed";
+import { useMarkAllSeen, useMarkSeen, useMarkUnseen } from "@/lib/optimistic-seen";
 import { formatSince } from "@/lib/dates";
 import { useNow, useToday } from "@/lib/hooks";
 import { useSyncInfo } from "@/lib/sync-info";
@@ -31,9 +30,9 @@ function InboxPage() {
   const info = useSyncInfo();
   const today = useToday();
   const now = useNow();
-  const markAll = useMutation(api.inbox.markAllSeen);
-  const markSeen = useMutation(api.seenState.markSeen);
-  const markUnseen = useMutation(api.seenState.markUnseen);
+  const markAll = useMarkAllSeen();
+  const markSeen = useMarkSeen();
+  const markUnseen = useMarkUnseen();
 
   const all = useMemo(() => feed ?? [], [feed]);
   const unreadTotal = all.filter((f) => !f.seen).length;
