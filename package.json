@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:backend": "convex dev",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b && tsc -p convex && tsc -p tsconfig.test.json",
+    "typecheck": "tsc -b tsconfig.json tsconfig.convex.json tsconfig.test.json",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run"
