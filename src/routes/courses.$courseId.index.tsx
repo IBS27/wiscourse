@@ -1,6 +1,7 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@/lib/convex-query";
+import { needsFrontQuery, useCourseFacts } from "@/lib/course-queries";
 import { api } from "../../convex/_generated/api";
 import { CanvasHtml } from "@/components/reader/canvas-html";
 import { SectionHead } from "@/components/course/overview-row";
@@ -32,8 +33,11 @@ function CourseOverview() {
   const { byId } = useCourses();
   const course = byId.get(canvasId);
 
-  const front = useQuery(api.pages.front, { courseCanvasId: canvasId });
-  const facts = useQuery(api.courses.facts, { canvasId });
+  const front = useQuery(
+    api.pages.front,
+    needsFrontQuery(course) ? { courseCanvasId: canvasId } : "skip",
+  );
+  const facts = useCourseFacts(canvasId);
   const hub = useQuery(api.courses.hub, { canvasId });
   const modules = useQuery(api.modules.listByCourse, {
     courseCanvasId: canvasId,
@@ -128,7 +132,7 @@ function CourseOverview() {
         courseId={courseId}
         canvasId={canvasId}
         course={course}
-        facts={facts ?? undefined}
+        facts={facts}
         hub={hub}
         feed={feed}
         now={now}
