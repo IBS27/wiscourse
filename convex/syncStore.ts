@@ -216,6 +216,68 @@ export const recordSyncResult = internalMutation({
   },
 });
 
+/**
+ * Records one tripwire probe and says whether the activity summary changed.
+ *
+ * Almost every probe finds nothing new, so this is the hot path of the whole
+ * sync system. It does the snapshot comparison, the bookkeeping and, when
+ * nothing changed, the lease release in one transaction, where the action
+ * used to make a query and two mutations. When the summary did change the
+ * lease stays held for the delta sync and the caller releases it.
+ */
+export const recordTripwire = internalMutation({
+  args: {
+    userId: v.string(),
+    lease: v.number(),
+    tripwireSnapshot: v.string(),
+    rateLimitRemaining: v.optional(v.number()),
+  },
+  returns: v.object({ changed: v.boolean(), released: v.boolean() }),
+  handler: async (ctx, args) => {
+    const state = await ctx.db
+      .query("syncState")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .unique();
+    const now = Date.now();
+    const changed = args.tripwireSnapshot !== state?.tripwireSnapshot;
+    const base = {
+      lastError: undefined,
+      rateLimitRemaining: args.rateLimitRemaining,
+      lastTripwireAt: now,
+    };
+    if (!state) {
+      await ctx.db.insert("syncState", {
+        userId: args.userId,
+        status: "idle",
+        ...base,
+        tripwireSnapshot: args.tripwireSnapshot,
+      });
+      return { changed, released: false };
+    }
+    if (changed || state.syncLeaseStartedAt !== args.lease) {
+      await ctx.db.patch(state._id, {
+        ...base,
+        status: state.syncLeaseStartedAt === undefined ? "idle" : "syncing",
+        // Unchanged snapshots are not rewritten; they can be several KB.
+        ...(changed ? { tripwireSnapshot: args.tripwireSnapshot } : {}),
+      });
+      return { changed, released: false };
+    }
+    await ctx.db.patch(state._id, {
+      ...base,
+      status: "idle",
+      syncLeaseStartedAt: undefined,
+      syncFullRequested: undefined,
+    });
+    // Same hand-off as releaseCanvasLease: a full sync asked for while the
+    // lease was held runs now.
+    if (state.syncFullRequested) {
+      await ctx.scheduler.runAfter(0, internal.sync.enqueueFullSync, { userId: args.userId });
+    }
+    return { changed, released: true };
+  },
+});
+
 export const upsertCourses = internalMutation({
   args: {
     userId: v.string(),
