@@ -12,7 +12,9 @@ into Convex in the background; the UI reads only from Convex. Full context:
 ## Stack
 
 Bun · React + Vite + TanStack Router (file routes) · Tailwind v4 + shadcn/ui ·
-Convex · Clerk. TypeScript is pinned to v6 (v7 breaks typescript-eslint).
+Convex · Clerk. `tsc` is the native TypeScript 7 compiler, installed as
+`@typescript/native`. `typescript` itself stays on v6 for typescript-eslint,
+which needs the v6 API.
 
 ## Rules
 
