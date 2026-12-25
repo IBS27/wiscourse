@@ -136,3 +136,15 @@ it.each([401, 403, 404])("asks once for assignments hidden with a %i", async (st
   expect(requests.filter((path) => path === "/courses/2/assignments")).toHaveLength(1);
   expect(new Set((await stored()).assignments.map((row) => row.courseCanvasId))).toEqual(new Set([1, 3, 99]));
 });
+
+it("stops fetching ahead once the held assignments get large", async () => {
+  const { canvas, stored, sync } = await setup();
+  const description = "x".repeat(900_000);
+  canvas.override = (path) => path === "/courses/1/assignments"
+    ? json(Array.from({ length: 9 }, (_, i) => ({ id: 10 + i, name: "Long", html_url: "/a", submission_types: [], description })))
+    : undefined;
+  const requests = await sync();
+  expect(requests.slice(2, 4)).toEqual(["/courses/1/assignments", "/courses/1/tabs"]);
+  expect(requests.filter((path) => path.endsWith("/assignments"))).toHaveLength(4);
+  expect((await stored()).assignments).toHaveLength(9 + 3 * 2);
+});
