@@ -4,6 +4,7 @@ import { useSmoothText, type UIMessage } from "@convex-dev/agent/react";
 import { getToolName, isTextUIPart, isToolUIPart } from "ai";
 import { ChevronDown, ChevronRight, Eye, FileText } from "lucide-react";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
+import { uiToolOutput, type UiToolOutput } from "../../../convex/lib/toolOutput";
 import { Markdown } from "./markdown";
 import { ChangeCard } from "./change-card";
 import { CourseTag } from "@/components/app/bits";
@@ -12,23 +13,10 @@ import { cn } from "@/lib/utils";
 
 type Part = UIMessage["parts"][number];
 type ToolPart = Extract<Part, { toolCallId: string }>;
-
-interface Source {
-  title: string;
-  href: string;
-  courseCanvasId: number;
-}
+type Source = NonNullable<UiToolOutput["source"]>;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
-}
-
-function sourceOf(part: ToolPart): Source | undefined {
-  const source = record(record(part.output)?.source);
-  if (typeof source?.title !== "string" || typeof source.href !== "string" || typeof source.courseCanvasId !== "number") {
-    return undefined;
-  }
-  return { title: source.title, href: source.href, courseCanvasId: source.courseCanvasId };
 }
 
 const PART_LABEL: Record<string, string> = {
@@ -55,7 +43,7 @@ function describeCall(part: ToolPart, label: (id: number | undefined) => string 
       return done ? `Looked at ${what}` : `Looking at ${what}`;
     }
     case "read": {
-      const title = sourceOf(part)?.title;
+      const title = uiToolOutput(part.output).source?.title;
       const what = title ? `“${title}”` : input.kind === "syllabus" ? `the ${course ?? ""} syllabus`.replace("  ", " ") : `a ${String(input.kind ?? "page")}`;
       return done ? `Read ${what}` : `Reading ${what}`;
     }
@@ -168,11 +156,11 @@ function blocksOf(parts: Part[]): Block[] {
     }
     if (!isToolUIPart(part)) return;
     if (getToolName(part) === "makeChanges") {
-      const output = record(part.output);
+      const output = uiToolOutput(part.output);
       blocks.push({
         kind: "change",
-        changeId: typeof output?.changeId === "string" ? (output.changeId as Id<"assistantChanges">) : undefined,
-        error: typeof output?.error === "string" ? output.error : part.state === "output-error" ? part.errorText : undefined,
+        changeId: output.changeId as Id<"assistantChanges"> | undefined,
+        error: output.error ?? (part.state === "output-error" ? part.errorText : undefined),
         pending: part.state !== "output-available" && part.state !== "output-error",
         key: part.toolCallId,
       });
@@ -199,7 +187,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     const seen = new Set<string>();
     for (const part of message.parts) {
       if (!isToolUIPart(part)) continue;
-      const s = sourceOf(part);
+      const s = uiToolOutput(part.output).source;
       if (s === undefined || seen.has(s.href)) continue;
       seen.add(s.href);
       out.push(s);
