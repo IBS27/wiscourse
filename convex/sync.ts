@@ -2,7 +2,8 @@
 //
 // Tier 1 (tripwire, every 2 min while the user has the app open, else every
 // 15 min; see syncSchedule.ts): GET /users/self/activity_stream/summary — a
-// tiny payload. Only when it changes do we run a delta sync.
+// tiny payload. Only when it changes do we run a delta sync, and only the
+// slice its changed activity types call for (see lib/tripwireScope.ts).
 // Tier 2 (delta): the cheap, frequently-changing slice. Per course, two
 // filtered submission calls (submitted_since / graded_since) plus recently
 // active discussion topics and the content refresh; globally, one
@@ -49,6 +50,7 @@ import {
 } from "./credentials";
 import { ensureSyncSchedule } from "./syncSchedule";
 import { DISPATCH_TICK_MS, nextTripwireAt } from "./lib/syncCadence";
+import { planTripwire } from "./lib/tripwireScope";
 import {
   CanvasAuthError,
   tolerateDisabledTab,
@@ -260,15 +262,24 @@ export const tripwireUser = internalAction({
       const state = await ctx.runQuery(internal.syncStore.getSyncState, {
         userId: args.userId,
       });
-      const changed = snapshot !== state?.tripwireSnapshot;
+      const scope = planTripwire(state, snapshot, Date.now());
       await ctx.runMutation(internal.syncStore.recordSyncResult, {
         userId: args.userId,
         kind: "tripwire",
-        tripwireSnapshot: snapshot,
+        // A snapshot that calls for work is saved only once that work is
+        // done, so a failed delta is retried by the next probe.
+        tripwireSnapshot: scope === "none" ? snapshot : undefined,
         rateLimitRemaining: session.rateLimitRemaining(),
       });
-      if (changed) {
-        await runDeltaSync(ctx, args.userId, session);
+      try {
+        if (scope === "full") {
+          await runDeltaSync(ctx, args.userId, session, snapshot);
+        } else if (scope === "announcements") {
+          await runAnnouncementSync(ctx, args.userId, session, deltaSinceMs(state), snapshot);
+        }
+      } catch (error) {
+        await ctx.runMutation(internal.syncStore.recordDeltaFailure, { userId: args.userId });
+        throw error;
       }
     } catch (error) {
       await handleSyncError(ctx, args.userId, error, credential);
@@ -425,10 +436,44 @@ async function runFullSync(
   });
 }
 
+/** Where the next delta picks up: the last delta or full sync. */
+function deltaSinceMs(
+  state: { lastDeltaSyncAt?: number; lastFullSyncAt?: number } | null,
+): number {
+  return state?.lastDeltaSyncAt ?? state?.lastFullSyncAt ?? Date.now() - 7 * DAY_MS;
+}
+
+/**
+ * The slice for a probe where only announcements moved (see
+ * lib/tripwireScope.ts). Deliberately leaves `lastDeltaSyncAt` alone: the
+ * per-course slices did not run, so the next full delta must still cover
+ * this window.
+ */
+async function runAnnouncementSync(
+  ctx: ActionCtx,
+  userId: string,
+  session: CanvasSession,
+  sinceMs: number,
+  tripwireSnapshot: string,
+): Promise<void> {
+  const courseIds: number[] = await ctx.runQuery(
+    internal.syncStore.getCourseCanvasIds,
+    { userId },
+  );
+  await syncAnnouncements(ctx, userId, session.client, courseIds, sinceMs);
+  await ctx.runMutation(internal.syncStore.recordSyncResult, {
+    userId,
+    kind: "tripwire",
+    tripwireSnapshot,
+    rateLimitRemaining: session.rateLimitRemaining(),
+  });
+}
+
 async function runDeltaSync(
   ctx: ActionCtx,
   userId: string,
   session: CanvasSession,
+  tripwireSnapshot: string,
 ): Promise<void> {
   const { client } = session;
   await ctx.runMutation(internal.syncStore.setSyncStatus, {
@@ -437,8 +482,7 @@ async function runDeltaSync(
   });
 
   const state = await ctx.runQuery(internal.syncStore.getSyncState, { userId });
-  const sinceMs =
-    state?.lastDeltaSyncAt ?? state?.lastFullSyncAt ?? Date.now() - 7 * DAY_MS;
+  const sinceMs = deltaSinceMs(state);
   const sinceIso = new Date(sinceMs).toISOString();
 
   const courseIds: number[] = await ctx.runQuery(
@@ -499,6 +543,7 @@ async function runDeltaSync(
   await ctx.runMutation(internal.syncStore.recordSyncResult, {
     userId,
     kind: "delta",
+    tripwireSnapshot,
     rateLimitRemaining: session.rateLimitRemaining(),
   });
 }
