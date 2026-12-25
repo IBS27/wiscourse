@@ -70,6 +70,15 @@ it("recovers front pages and module-linked resources without crawling cross-cour
     },
   });
   expect(calls.filter((path) => path.endsWith("/pages/schedule"))).toHaveLength(1);
+  const moduleWrites = writes.filter((w) => /upsertModule/.test(w.name));
+  expect(moduleWrites).toEqual([{
+    name: "storeContent:upsertModuleTree",
+    args: {
+      userId: "student", courseCanvasId: 1, pruneItems: true,
+      modules: [expect.objectContaining({ canvasId: 1 })],
+      items: [expect.objectContaining({ canvasId: 1 }), expect.objectContaining({ canvasId: 2 })],
+    },
+  }]);
   expect(writes.find((w) => w.name === "storeContent:upsertPages")?.args.rows).toMatchObject([
     { url: "home", isFrontPage: true },
     { url: "schedule", body: expect.stringContaining("Home") },

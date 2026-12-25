@@ -101,49 +101,44 @@ export type PageRow = Infer<typeof pageRow>;
 export type FolderRow = Infer<typeof folderRow>;
 export type FileRow = Infer<typeof fileRow>;
 
-export const upsertModules = internalMutation({
+// Modules and their items arrive from one Canvas fetch, so they land in one
+// transaction and the materialized tree is rebuilt at most once.
+export const upsertModuleTree = internalMutation({
   args: {
     userId: v.string(),
     courseCanvasId: v.number(),
-    rows: v.array(moduleRow),
-    prune: v.boolean(),
+    modules: v.array(moduleRow),
+    items: v.array(moduleItemRow),
+    /** False when an item list could not be fetched: stored items are kept. */
+    pruneItems: v.boolean(),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const rows = args.rows.map((row) => ({
-      ...row,
-      courseCanvasId: args.courseCanvasId,
-    }));
-    const res = await upsertByCanvasId(ctx, "modules", args.userId, rows, undefined, {
-      courseCanvasId: args.courseCanvasId,
-      prune: args.prune,
-    });
-    if (res.changedCount > 0 || res.deleted.length > 0) {
-      await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
-    }
-    return null;
-  },
-});
-
-export const upsertModuleItems = internalMutation({
-  args: {
-    userId: v.string(),
-    courseCanvasId: v.number(),
-    rows: v.array(moduleItemRow),
-    prune: v.boolean(),
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const rows = args.rows.map((row) => ({
-      ...row,
-      courseCanvasId: args.courseCanvasId,
-    }));
-    const res = await upsertByCanvasId(ctx, "moduleItems", args.userId, rows, undefined, {
-      courseCanvasId: args.courseCanvasId,
-      prune: args.prune,
-    });
-    if (res.changedCount > 0 || res.deleted.length > 0) {
-      await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
+    const { userId, courseCanvasId } = args;
+    // Always the complete module set, so pruning is safe on delta syncs too.
+    const modules = await upsertByCanvasId(
+      ctx,
+      "modules",
+      userId,
+      args.modules.map((row) => ({ ...row, courseCanvasId })),
+      undefined,
+      { courseCanvasId, prune: true },
+    );
+    const items = await upsertByCanvasId(
+      ctx,
+      "moduleItems",
+      userId,
+      args.items.map((row) => ({ ...row, courseCanvasId })),
+      undefined,
+      { courseCanvasId, prune: args.pruneItems },
+    );
+    if (
+      modules.changedCount > 0 ||
+      modules.deleted.length > 0 ||
+      items.changedCount > 0 ||
+      items.deleted.length > 0
+    ) {
+      await rebuildCourseModuleTree(ctx, userId, courseCanvasId);
     }
     return null;
   },
