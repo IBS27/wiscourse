@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import schema from "./schema";
+import { pagesTable } from "./lib/mirrorTables";
 import type { Doc } from "./_generated/dataModel";
 
 /** A page row minus its HTML body — what a list of pages needs. */
@@ -114,7 +114,7 @@ export const front = query({
     v.object({
       _id: v.id("pages"),
       _creationTime: v.number(),
-      ...schema.tables.pages.validator.fields,
+      ...pagesTable.validator.fields,
     }),
   ),
   handler: async (ctx, args) => {
