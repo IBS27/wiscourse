@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useSmoothText, type UIMessage } from "@convex-dev/agent/react";
-import { getToolName, isTextUIPart, isToolUIPart } from "ai";
+import { getToolName, isTextUIPart, isToolUIPart } from "@/lib/ui-parts";
 import { ChevronDown, ChevronRight, Eye, FileText } from "lucide-react";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
 import { Markdown } from "./markdown";
