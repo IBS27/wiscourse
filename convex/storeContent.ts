@@ -8,7 +8,7 @@
 
 import { touchInterpretation } from "./lib/interpretationRevision";
 import { v, type Infer } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { completionRequirement, moduleItemType, moduleState } from "./schema";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { upsertByCanvasId } from "./lib/upsert";
@@ -101,6 +101,60 @@ export type PageRow = Infer<typeof pageRow>;
 export type FolderRow = Infer<typeof folderRow>;
 export type FileRow = Infer<typeof fileRow>;
 
+type ContentPayload<Row> = {
+  userId: string;
+  courseCanvasId: number;
+  rows: Row[];
+  prune: boolean;
+};
+
+/** Upserts one table of the module tree. Returns whether the tree is stale. */
+async function storeModuleRows(
+  ctx: MutationCtx,
+  payload:
+    | ({ table: "modules" } & ContentPayload<ModuleRow>)
+    | ({ table: "moduleItems" } & ContentPayload<ModuleItemRow>),
+): Promise<boolean> {
+  const { table, userId, courseCanvasId, prune } = payload;
+  const rows = payload.rows.map((row) => ({ ...row, courseCanvasId }));
+  const res = await upsertByCanvasId(ctx, table, userId, rows, undefined, {
+    courseCanvasId,
+    prune,
+  });
+  return res.changedCount > 0 || res.deleted.length > 0;
+}
+
+/** Stores a course's modules and items together and rebuilds the tree once. */
+export const upsertModulesWithItems = internalMutation({
+  args: {
+    userId: v.string(),
+    courseCanvasId: v.number(),
+    modules: v.array(moduleRow),
+    items: v.array(moduleItemRow),
+    pruneModules: v.boolean(),
+    pruneItems: v.boolean(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const { userId, courseCanvasId } = args;
+    // One at a time: both can bump the interpretation's sourceRevision, and
+    // running them in parallel would lose a bump.
+    const modulesChanged = await storeModuleRows(ctx, {
+      table: "modules", userId, courseCanvasId, rows: args.modules, prune: args.pruneModules,
+    });
+    const itemsChanged = await storeModuleRows(ctx, {
+      table: "moduleItems", userId, courseCanvasId, rows: args.items, prune: args.pruneItems,
+    });
+    if (modulesChanged || itemsChanged) {
+      await rebuildCourseModuleTree(ctx, userId, courseCanvasId);
+    }
+    return null;
+  },
+});
+
+// upsertModules and upsertModuleItems are no longer called. Kept for one
+// release because a sync action already running during a deploy still calls
+// them by name. Remove them in the release after upsertModulesWithItems ships.
 export const upsertModules = internalMutation({
   args: {
     userId: v.string(),
@@ -110,15 +164,7 @@ export const upsertModules = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const rows = args.rows.map((row) => ({
-      ...row,
-      courseCanvasId: args.courseCanvasId,
-    }));
-    const res = await upsertByCanvasId(ctx, "modules", args.userId, rows, undefined, {
-      courseCanvasId: args.courseCanvasId,
-      prune: args.prune,
-    });
-    if (res.changedCount > 0 || res.deleted.length > 0) {
+    if (await storeModuleRows(ctx, { table: "modules", ...args })) {
       await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
     }
     return null;
@@ -134,15 +180,7 @@ export const upsertModuleItems = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const rows = args.rows.map((row) => ({
-      ...row,
-      courseCanvasId: args.courseCanvasId,
-    }));
-    const res = await upsertByCanvasId(ctx, "moduleItems", args.userId, rows, undefined, {
-      courseCanvasId: args.courseCanvasId,
-      prune: args.prune,
-    });
-    if (res.changedCount > 0 || res.deleted.length > 0) {
+    if (await storeModuleRows(ctx, { table: "moduleItems", ...args })) {
       await rebuildCourseModuleTree(ctx, args.userId, args.courseCanvasId);
     }
     return null;
