@@ -80,6 +80,11 @@ import { DAY_MS } from "./lib/time";
 // first 10 — chunking is mandatory, not an optimization.
 const CONTEXT_CODE_CHUNK = 10;
 
+// Assignment text a first sync may hold in memory between its early pass and
+// the main loop. Convex actions have a 64 MB heap; courses past this limit
+// just wait for the main loop.
+const EARLY_ASSIGNMENT_CHARS = 8_000_000;
+
 export const syncPool = new Workpool(components.syncWorkpool, {
   maxParallelism: 5,
   retryActionsByDefault: true,
@@ -349,10 +354,13 @@ async function runFullSync(
     ],
   });
   const early = new Map<number, CanvasAssignment[] | undefined>();
+  let heldChars = 0;
   for (const courseId of firstIds.filter((id) => activeIds.has(id))) {
+    if (heldChars >= EARLY_ASSIGNMENT_CHARS) break;
     const assignments = await courseAssignments(client, courseId);
     early.set(courseId, assignments);
     if (assignments === undefined) continue;
+    for (const assignment of assignments) heldChars += assignment.description?.length ?? 0;
     await ctx.runMutation(internal.syncStore.upsertAssignments, {
       userId,
       courseCanvasId: courseId,
@@ -385,9 +393,11 @@ async function runFullSync(
 
   for (const course of [...activeCourses, ...completedCourses]) {
     const active = activeIds.has(course.id);
-    const assignments = early.has(course.id)
+    const wasEarly = early.has(course.id);
+    const assignments = wasEarly
       ? early.get(course.id)
       : await courseAssignments(client, course.id);
+    early.delete(course.id);
     const submissions =
       active && assignments !== undefined && assignments.length > 0
         ? await tolerateDisabledTab(
@@ -414,7 +424,7 @@ async function runFullSync(
         ),
         logChanges: active,
         prune: true,
-        skipAutoDone: early.has(course.id),
+        skipAutoDone: wasEarly,
       });
     }
 
