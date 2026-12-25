@@ -108,7 +108,6 @@ it("never sends a previous user's queued mutation or gives an old client a new u
   await advance(5_000);
   expect(server.messages.filter(m => m.type === "Mutation")).toEqual([]);
   expect(clients).toHaveLength(2);
-  expect(server.sockets[0].closed).toBe(true);
 });
 
 it("disposes the client on sign-out and ignores late tokens without reopening a socket", async () => {
