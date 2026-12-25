@@ -31,7 +31,7 @@ export function CommandPaletteDialog({
     { initialNumItems: 200 },
   );
   useEffect(() => {
-    if (status === "CanLoadMore") loadMore(200);
+    if (status === "CanLoadMore") loadMore(1000);
   }, [status, loadMore]);
   const index = status === "LoadingFirstPage" ? undefined : results;
   const recents = useQuery(api.seenState.recent, open ? { limit: 24 } : "skip");
