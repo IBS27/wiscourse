@@ -15,14 +15,14 @@ http.route({
     const match = /^\/ics\/([A-Za-z0-9]{32,128})\.ics$/.exec(path);
     if (match === null) return new Response("Not found", { status: 404 });
     const secret = match[1];
-    const meta = await ctx.runQuery(internal.prefs.icsMeta, { secret });
+    const userAgent = request.headers.get("user-agent") ?? undefined;
+    const meta = await ctx.runQuery(internal.prefs.icsMeta, { secret, userAgent });
     if (meta === null) return new Response("Not found", { status: 404 });
     const ifNoneMatch = request.headers.get("if-none-match");
     if (ifNoneMatch !== null && ifNoneMatch.includes(meta.etag)) {
-      await ctx.runMutation(internal.prefs.recordIcsFetch, {
-        secret,
-        userAgent: request.headers.get("user-agent") ?? undefined,
-      });
+      if (meta.recordFetch) {
+        await ctx.runMutation(internal.prefs.recordIcsFetch, { secret, userAgent });
+      }
       return new Response(null, {
         status: 304,
         headers: {
@@ -33,10 +33,9 @@ http.route({
     }
     const body = await ctx.runQuery(internal.prefs.icsFeed, { secret });
     if (body === null) return new Response("Not found", { status: 404 });
-    await ctx.runMutation(internal.prefs.recordIcsFetch, {
-      secret,
-      userAgent: request.headers.get("user-agent") ?? undefined,
-    });
+    if (meta.recordFetch) {
+      await ctx.runMutation(internal.prefs.recordIcsFetch, { secret, userAgent });
+    }
     return new Response(body, {
       status: 200,
       headers: {
