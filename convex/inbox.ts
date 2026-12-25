@@ -4,13 +4,10 @@ import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/s
 import { requireUserId } from "./lib/auth";
 import { gradeVersion, upsertSeen } from "./seenState";
 import { DAY_MS } from "./lib/time";
+import { FEED_WINDOW_MS, NEW_ASSIGNMENT_WINDOW_MS } from "./lib/listWindows";
 import { scoreStatisticsFields } from "./schema";
 import { activeCourseIds } from "./lib/courses";
 import { syncInboxSeenEntries } from "./lib/projections";
-
-const ANNOUNCEMENT_WINDOW_MS = 30 * DAY_MS;
-const GRADE_WINDOW_MS = 30 * DAY_MS;
-const NEW_ASSIGNMENT_WINDOW_MS = 7 * DAY_MS;
 
 export const feedItem = v.object({
   key: v.string(),
@@ -125,10 +122,10 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
   const items: FeedItem[] = [];
   const missingIds = new Set<number>();
 
-  const annCutoff = now - ANNOUNCEMENT_WINDOW_MS;
-  const gradeCutoff = now - GRADE_WINDOW_MS;
+  const annCutoff = now - FEED_WINDOW_MS;
+  const gradeCutoff = now - FEED_WINDOW_MS;
   const newCutoff = now - NEW_ASSIGNMENT_WINDOW_MS;
-  const changeCutoff = now - 30 * DAY_MS;
+  const changeCutoff = now - FEED_WINDOW_MS;
 
   for (const courseCanvasId of activeIds) {
     const snap = snapshotByCourse.get(courseCanvasId);
@@ -218,7 +215,7 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
       .query(discussionTable)
       .withIndex("by_user_announcement_postedAt", (q) =>
         q.eq("userId", userId).eq("isAnnouncement", true)
-          .gte("postedAt", now - ANNOUNCEMENT_WINDOW_MS),
+          .gte("postedAt", now - FEED_WINDOW_MS),
       )
       .collect(),
     ctx.db
@@ -230,13 +227,13 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
     ctx.db
       .query(assignmentTable)
       .withIndex("by_user_postedAt", (q) =>
-        q.eq("userId", userId).gte("submission.postedAt", now - GRADE_WINDOW_MS),
+        q.eq("userId", userId).gte("submission.postedAt", now - FEED_WINDOW_MS),
       )
       .collect(),
     ctx.db
       .query("assignmentChanges")
       .withIndex("by_user_changedAt", (q) =>
-        q.eq("userId", userId).gte("changedAt", now - 30 * DAY_MS),
+        q.eq("userId", userId).gte("changedAt", now - FEED_WINDOW_MS),
       )
       .collect(),
   ]);
@@ -294,7 +291,7 @@ async function buildFeed(ctx: QueryCtx | MutationCtx, userId: string, now: numbe
   for (const a of assignments) {
     const postedAt = a.submission?.postedAt;
     const seen = seenState.assignment.get(a.canvasId);
-    if (postedAt !== undefined && postedAt >= now - GRADE_WINDOW_MS) {
+    if (postedAt !== undefined && postedAt >= now - FEED_WINDOW_MS) {
       const version = gradeVersion(postedAt);
       items.push({
         key: `grade:${a.canvasId}`,
