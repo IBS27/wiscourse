@@ -1,0 +1,12 @@
+{
+  // Same compiler options Convex uses when it typechecks on deploy
+  // (convex/tsconfig.json), plus an incremental cache so `bun run typecheck`
+  // can skip this pass when nothing changed.
+  "extends": "./convex/tsconfig.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.convex.tsbuildinfo"
+  },
+  "include": ["convex/**/*"],
+  "exclude": ["convex/_generated"]
+}
