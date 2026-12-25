@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "../convex/schema";
 import { api, internal } from "../convex/_generated/api";
 import { syncPool } from "../convex/sync";
-import { ACTIVE_WINDOW_MS, DISPATCH_TICK_MS } from "../convex/lib/syncCadence";
+import { ACTIVE_WINDOW_MS, DISPATCH_TICK_MS, nextTripwireAt } from "../convex/lib/syncCadence";
 
 const modules = import.meta.glob("../convex/**/*.{ts,js}");
 const userId = "student";
@@ -184,4 +184,76 @@ it("keeps an active user at one probe per cron tick while other users return", a
   await cron();
   const probed = (who: string) => probes.mock.calls.filter((call) => (call[2] as { userId: string }).userId === who).length;
   expect(probed(userId)).toBe(3);
+});
+
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Runs every cron tick of one day and counts the probes dispatched for the user. */
+async function probesPerDay(lastActiveAgo: number | undefined, createdAgo = 0) {
+  vi.useFakeTimers();
+  vi.setSystemTime(now - createdAgo);
+  const probes = vi.spyOn(syncPool, "enqueueAction").mockResolvedValue("job" as never);
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("canvasCredentials", {
+      userId, instance: "canvas.wisc.edu", kind: "manual", accessTokenEncrypted: "x", status: "active",
+    });
+    await ctx.db.insert("syncSchedule", {
+      userId, dueAt: now, activeUntil: lastActiveAgo === undefined ? undefined : now - lastActiveAgo,
+    });
+  });
+  for (let elapsed = 0; elapsed < DAY_MS; elapsed += DISPATCH_TICK_MS) {
+    vi.setSystemTime(now + elapsed);
+    await t.mutation(internal.sync.dispatchTripwire, {});
+  }
+  const count = probes.mock.calls.length;
+  vi.restoreAllMocks();
+  return count;
+}
+
+it("probes a user who has stopped opening the app less often, and never stops", async () => {
+  const perDay = {
+    // Stays inside the first day of idleness for the whole simulated day.
+    activeWindowJustLapsed: await probesPerDay(0),
+    idleTwoDays: await probesPerDay(2 * DAY_MS),
+    idleEightDays: await probesPerDay(8 * DAY_MS),
+    // Backfilled rows have no activeUntil: the row's age stands in for it.
+    backfilledToday: await probesPerDay(undefined, MINUTE_MS),
+    backfilledLastMonth: await probesPerDay(undefined, 30 * DAY_MS),
+  };
+  expect(perDay).toEqual({
+    activeWindowJustLapsed: 103,
+    idleTwoDays: 24,
+    idleEightDays: 4,
+    backfilledToday: 103,
+    backfilledLastMonth: 4,
+  });
+});
+
+it("brings a long-idle user straight back to the two-minute tier", async () => {
+  const { t, student, probes, settle, row } = await setup({
+    dueAt: now + 5 * HOUR_MS, activeUntil: now - 8 * DAY_MS, lastDispatchedAt: now - HOUR_MS,
+  });
+  await student.mutation(api.syncSchedule.heartbeat, {});
+  await settle();
+  expect(probes).toHaveBeenCalledTimes(1);
+  expect((await row())?.dueAt).toBe(now + MINUTE_MS);
+  for (let elapsed = DISPATCH_TICK_MS; elapsed <= 6 * MINUTE_MS; elapsed += DISPATCH_TICK_MS) {
+    vi.setSystemTime(now + elapsed);
+    await t.mutation(internal.sync.dispatchTripwire, {});
+  }
+  expect(probes).toHaveBeenCalledTimes(4);
+});
+
+it("picks the probe period from how long ago the user was last active", () => {
+  const period = (idleFor: number) => nextTripwireAt(now, now - idleFor) - now + DISPATCH_TICK_MS / 2;
+  expect(period(-MINUTE_MS)).toBe(2 * MINUTE_MS);
+  // Idle probes land on the last tick inside fifteen minutes.
+  expect(period(0)).toBe(14 * MINUTE_MS);
+  expect(period(DAY_MS)).toBe(14 * MINUTE_MS);
+  expect(period(DAY_MS + 1)).toBe(HOUR_MS);
+  expect(period(7 * DAY_MS)).toBe(HOUR_MS);
+  expect(period(7 * DAY_MS + 1)).toBe(6 * HOUR_MS);
+  expect(period(365 * DAY_MS)).toBe(6 * HOUR_MS);
 });

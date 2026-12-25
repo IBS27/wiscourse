@@ -5,7 +5,7 @@ import { DISPATCH_TICK_MS } from "./lib/syncCadence";
 const crons = cronJobs();
 
 // Tier 1: cheap change-detection probe. Each tick the dispatcher reads only
-// the users whose probe is due (2 min while active, else 15; see
+// the users whose probe is due (2 min while active, else 15 or slower; see
 // syncSchedule.ts) and fans out one Workpool job per user — never loop users
 // inside a cron (overlapping cron runs are skipped, so a slow loop drops
 // cycles silently).
