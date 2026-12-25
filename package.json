@@ -8,7 +8,7 @@
     "dev:backend": "convex dev",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b && tsc -p convex && tsc -p tsconfig.test.json",
-    "lint": "eslint .",
+    "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
     "preview": "vite preview",
     "test": "vitest run"
   },
