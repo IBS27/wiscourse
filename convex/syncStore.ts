@@ -8,7 +8,7 @@
 
 import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
@@ -542,17 +542,30 @@ export const claimSync = internalMutation({
 
 /**
  * Takes the user's Canvas lease for a submission attempt, or returns null
- * while a sync or another attempt holds it. Unlike `claimSync` it leaves the
- * sync status alone. Release with `releaseCanvasLease`.
+ * while a sync or another attempt holds it; the submission `waiter` then goes
+ * again when the lease is released. Unlike `claimSync` it leaves the sync
+ * status alone. Release with `releaseCanvasLease`.
  */
-export async function claimCanvasLease(ctx: MutationCtx, userId: string): Promise<number | null> {
+export async function claimCanvasLease(
+  ctx: MutationCtx,
+  userId: string,
+  waiter: Id<"submissionOutbox">,
+): Promise<number | null> {
   const state = await ctx.db
     .query("syncState")
     .withIndex("by_user", (q) => q.eq("userId", userId))
     .unique();
   const now = Date.now();
-  if (leaseHeld(state, now)) return null;
-  if (state) await ctx.db.patch(state._id, { syncLeaseStartedAt: now });
+  if (leaseHeld(state, now)) {
+    const waiters = state!.leaseWaiters ?? [];
+    if (!waiters.includes(waiter)) await ctx.db.patch(state!._id, { leaseWaiters: [...waiters, waiter] });
+    return null;
+  }
+  if (state) {
+    // It no longer waits: its own release must not cut a retry delay short.
+    const leaseWaiters = state.leaseWaiters?.filter((id) => id !== waiter);
+    await ctx.db.patch(state._id, { syncLeaseStartedAt: now, leaseWaiters: leaseWaiters?.length ? leaseWaiters : undefined });
+  }
   else await ctx.db.insert("syncState", { userId, status: "idle", syncLeaseStartedAt: now });
   return now;
 }
@@ -576,8 +589,12 @@ export async function releaseCanvasLease(ctx: MutationCtx, userId: string, lease
   await ctx.db.patch(state._id, {
     syncLeaseStartedAt: undefined,
     syncFullRequested: undefined,
+    leaseWaiters: undefined,
     status: state.status === "error" ? "error" : "idle",
   });
+  if (state.leaseWaiters !== undefined) {
+    await ctx.scheduler.runAfter(0, internal.submissions.leaseReleased, { ids: state.leaseWaiters });
+  }
   // A full sync asked for while the lease was held runs now.
   if (state.syncFullRequested) {
     await ctx.scheduler.runAfter(0, internal.sync.enqueueFullSync, { userId });
