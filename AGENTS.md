@@ -8,6 +8,8 @@ into Convex in the background; the UI reads only from Convex. Full context:
 
 - `bun run typecheck` — TypeScript (app + convex/)
 - `bun run lint` — ESLint
+- `bun run shoot <outDir>` — screenshots of many screens at once; use it instead
+  of writing a Playwright script (`docs/screenshots.md`)
 
 ## Stack
 
