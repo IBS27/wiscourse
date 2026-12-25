@@ -167,7 +167,9 @@ const ModuleRowView = memo(function ModuleRowView({
         <ArrowUpRight className="-ml-[4px] size-3 shrink-0 text-ink-3" />
       )}
       <span className="ml-auto flex shrink-0 items-center gap-2 pl-3">
-        <StatusMeta kind={statusKind} text={statusText} />
+        <StatusMeta
+          status={statusKind === "text" ? { kind: "text", text: statusText } : { kind: statusKind }}
+        />
         {target.kind === "internal" && (
           <ChevronRight
             className="-mr-[2px] size-[15px] text-ink-3 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-visible/row:opacity-100"
@@ -231,22 +233,22 @@ export function ItemLink({
   );
 }
 
-function StatusMeta({ kind, text }: { kind: ItemStatus["kind"]; text: string }) {
-  if (kind === "none") return null;
+function StatusMeta({ status }: { status: ItemStatus }) {
+  if (status.kind === "none") return null;
   return (
     <span className="tabular text-[12.5px] whitespace-nowrap text-ink-3">
-      {kind === "overdue" ? (
+      {status.kind === "overdue" ? (
         <span className="flex items-center gap-[5px] text-ink-2">
           <Clock className="size-3 text-red" aria-hidden />
           Overdue
         </span>
-      ) : kind === "submitted" ? (
+      ) : status.kind === "submitted" ? (
         <Pill className="h-[20px] text-[12px]">
           <Check />
           Submitted
         </Pill>
       ) : (
-        text
+        status.text
       )}
     </span>
   );
