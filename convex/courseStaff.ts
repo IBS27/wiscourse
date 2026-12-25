@@ -12,7 +12,8 @@ import {
 import { internal } from "./_generated/api";
 import { courseText } from "./lib/courseSource";
 import { identifyInstructors } from "./lib/instructorEvidence";
-import schema, { instructorFields } from "./schema";
+import { instructorFields } from "./lib/fields";
+import { coursesTable } from "./lib/mirrorTables";
 export const sources = internalQuery({
   args: {
     userId: v.string(),
@@ -61,7 +62,7 @@ export const course = internalQuery({
     v.object({
       _id: v.id("courses"),
       _creationTime: v.number(),
-      ...schema.tables.courses.validator.fields,
+      ...coursesTable.validator.fields,
     }),
   ),
   handler: (ctx, a) =>

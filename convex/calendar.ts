@@ -7,7 +7,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserId } from "./lib/auth";
 import { bumpIcsRevision } from "./lib/projections";
-import { localEventFields } from "./schema";
+import { localEventFields } from "./lib/fields";
 import { DAY_MS } from "./lib/time";
 
 // The longest event we expect to span into a window (a semester break).

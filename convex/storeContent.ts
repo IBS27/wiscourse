@@ -9,7 +9,7 @@
 import { touchInterpretation } from "./lib/interpretationRevision";
 import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
-import { completionRequirement, moduleItemType, moduleState } from "./schema";
+import { completionRequirement, moduleItemType, moduleState } from "./lib/fields";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { upsertByCanvasId } from "./lib/upsert";
 import {

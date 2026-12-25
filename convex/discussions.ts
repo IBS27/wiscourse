@@ -2,20 +2,20 @@ import { v } from "convex/values";
 import { omit } from "convex-helpers";
 import { query } from "./_generated/server";
 import { announcementExcerpt, compactListsEnabled } from "./lib/listSummaries";
-import schema from "./schema";
+import { discussionsTable } from "./lib/mirrorTables";
 
 const DEFAULT_ANNOUNCEMENT_LIMIT = 30;
 const announcementItem = v.object({
   _id: v.id("discussions"),
   _creationTime: v.number(),
-  ...schema.tables.discussions.validator.fields,
+  ...discussionsTable.validator.fields,
   courseName: v.string(),
 });
 
 const announcementSummaryItem = v.object({
   _id: v.id("discussions"),
   _creationTime: v.number(),
-  ...omit(schema.tables.discussions.validator.fields, ["message", "syncedAt"]),
+  ...omit(discussionsTable.validator.fields, ["message", "syncedAt"]),
   excerpt: v.optional(v.string()),
   courseName: v.string(),
 });

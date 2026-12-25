@@ -1,7 +1,7 @@
 import { v, type Infer } from "convex/values";
-import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import type { CourseMapDraft } from "./courseMapDraft";
 
 const textEncoder = new TextEncoder();
 export const INTERPRETER_MODEL = "gpt-6-luna";
@@ -57,60 +57,6 @@ export const courseMapValidator = v.object({
   unresolvedResourceIds: v.array(v.string()),
 });
 export type CourseMap = Infer<typeof courseMapValidator>;
-const proof = z
-  .array(
-    z.object({
-      sourceId: z.string().max(200),
-      quote: z.string().min(8).max(600),
-    }),
-  )
-  .min(1)
-  .max(5);
-const id = z.string().min(1).max(200);
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-// Entries give month and day only; the model garbles years it composes itself.
-const monthDay = z.object({
-  month: z.number().int().min(1).max(12),
-  day: z.number().int().min(1).max(31),
-});
-export const courseMapSchema = z.object({
-  organization: z.enum(["weekly", "topical", "resources", "mixed"]),
-  summary: z.string().max(1600),
-  sections: z
-    .array(
-      z.object({
-        id: id,
-        title: z.string().max(200),
-        kind: z.enum(["week", "topic", "resources"]),
-        resourceIds: z.array(id).max(300),
-        teachingDates: z.object({ start: day, end: day }).nullable(),
-        entries: z
-          .array(
-            z.object({
-              title: z.string().max(200),
-              date: monthDay.nullable(),
-              resourceIds: z.array(id).max(20),
-              evidence: proof.max(2),
-            }),
-          )
-          .max(40),
-        evidence: proof,
-      }),
-    )
-    .min(1)
-    .max(40),
-  essentials: z
-    .array(
-      z.object({ label: z.string().max(200), resourceId: id, evidence: proof }),
-    )
-    .max(20),
-  conflicts: z
-    .array(z.object({ message: z.string().max(600), evidence: proof }))
-    .max(20),
-  unresolvedResourceIds: z.array(id).max(1000),
-});
-/** Model output, before tidyCourseMap turns it into a stored CourseMap. */
-export type CourseMapDraft = z.infer<typeof courseMapSchema>;
 /** Calendar year and 1-based month in which the course starts. */
 export interface CourseTerm {
   year: number;
