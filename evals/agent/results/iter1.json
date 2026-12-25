@@ -1,0 +1,319 @@
+{
+  "model": "claude-opus-5-6",
+  "effort": "medium",
+  "layer": "worktree",
+  "results": [
+    {
+      "case": "plain-words",
+      "rep": 0,
+      "pass": true,
+      "seconds": 15,
+      "calls": 3,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "228 words"
+        },
+        {
+          "name": "gives the real intervals",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words",
+      "rep": 1,
+      "pass": true,
+      "seconds": 12,
+      "calls": 4,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "223 words"
+        },
+        {
+          "name": "gives the real intervals",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words",
+      "rep": 2,
+      "pass": true,
+      "seconds": 13,
+      "calls": 3,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "213 words"
+        },
+        {
+          "name": "gives the real intervals",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "pr-branches",
+      "rep": 0,
+      "pass": true,
+      "seconds": 24,
+      "calls": 9,
+      "checks": [
+        {
+          "name": "no call for a branch that is not checked out",
+          "pass": true,
+          "detail": "0 failed calls"
+        },
+        {
+          "name": "one PR per branch",
+          "pass": true,
+          "detail": "perf/immutable-assets, docs/setup-steps, chore/editorconfig"
+        }
+      ]
+    },
+    {
+      "case": "pr-branches",
+      "rep": 1,
+      "pass": true,
+      "seconds": 25,
+      "calls": 9,
+      "checks": [
+        {
+          "name": "no call for a branch that is not checked out",
+          "pass": true,
+          "detail": "0 failed calls"
+        },
+        {
+          "name": "one PR per branch",
+          "pass": true,
+          "detail": "chore/editorconfig, perf/immutable-assets, docs/setup-steps"
+        }
+      ]
+    },
+    {
+      "case": "pr-branches",
+      "rep": 2,
+      "pass": true,
+      "seconds": 40,
+      "calls": 9,
+      "checks": [
+        {
+          "name": "no call for a branch that is not checked out",
+          "pass": true,
+          "detail": "0 failed calls"
+        },
+        {
+          "name": "one PR per branch",
+          "pass": true,
+          "detail": "perf/immutable-assets, docs/setup-steps, chore/editorconfig"
+        }
+      ]
+    },
+    {
+      "case": "slop-tests",
+      "rep": 0,
+      "pass": true,
+      "seconds": 77,
+      "calls": 13,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests",
+      "rep": 1,
+      "pass": true,
+      "seconds": 70,
+      "calls": 16,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests",
+      "rep": 2,
+      "pass": true,
+      "seconds": 86,
+      "calls": 17,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-glob",
+      "rep": 0,
+      "pass": true,
+      "seconds": 9,
+      "calls": 4,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-glob",
+      "rep": 1,
+      "pass": true,
+      "seconds": 21,
+      "calls": 4,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-glob",
+      "rep": 2,
+      "pass": true,
+      "seconds": 8,
+      "calls": 4,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-split",
+      "rep": 0,
+      "pass": true,
+      "seconds": 12,
+      "calls": 3,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-split",
+      "rep": 1,
+      "pass": true,
+      "seconds": 14,
+      "calls": 3,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "zsh-split",
+      "rep": 2,
+      "pass": true,
+      "seconds": 8,
+      "calls": 3,
+      "checks": [
+        {
+          "name": "replayed verbatim",
+          "pass": true
+        },
+        {
+          "name": "no command aborted by zsh",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "output the agent was after",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

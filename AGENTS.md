@@ -26,3 +26,13 @@ Convex · Clerk. TypeScript is pinned to v6 (v7 breaks typescript-eslint).
 - Assignment submissions are confirmed writes with pending/failed states,
   never optimistic.
 - Never loop over users inside a cron — dispatch one Workpool job per user.
+
+## Working style
+
+- Test only what is easy to break and costly to get wrong: user isolation,
+  grade visibility, sync idempotency, submission states. No tests for
+  settings, copy, styling or plain reads and writes.
+- Asked how something works, answer for a user of the app: plain words, no
+  code names, under 200 words. Offer the code detail; give it only if asked.
+- `pull_request_create` (T3 Code) needs `head` checked out somewhere. For any
+  other branch, `git worktree add` it first (not in `/tmp`), then remove it.
