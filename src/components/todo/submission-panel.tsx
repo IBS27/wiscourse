@@ -273,7 +273,8 @@ type Upload = (file: File) => Promise<Id<"_storage">>;
 /**
  * Stores the files in Convex first, so delivery does not depend on this tab.
  * `upload` is owner-bound: if the account changes it throws, and no later
- * file is sent.
+ * file is sent. After a failure, trying again sends only the files not yet
+ * stored.
  */
 async function uploadFiles(files: File[], report: (status: string) => void, upload: Upload) {
   const stored = [];
@@ -313,7 +314,7 @@ function ConfirmDialog({
 }) {
   const submit = useMutation(api.submissions.submit);
   const sendAgain = useMutation(api.submissions.sendAgain);
-  const beginUploads = useOwnerBoundUploads();
+  const beginUploads = useOwnerBoundUploads(item.canvasId!);
   const online = useOnline();
   const group = `submission:${item.canvasId}`;
   const [status, setStatus] = useDraft<string | null>(`${group}:status`, null);
@@ -333,7 +334,7 @@ function ConfirmDialog({
         await sendAgain({ id: resend.id, confirmed: true });
       } else {
         const args = await send!(setStatus, run.upload);
-        run.ensureCurrent();
+        run.handOver();
         await submit({ ...args, assignmentCanvasId: item.canvasId!, confirmed: true });
       }
       setStatus(null);

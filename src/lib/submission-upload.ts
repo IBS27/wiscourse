@@ -15,9 +15,46 @@ const OWNER_CHANGED = "Your account changed before this finished. Nothing was su
  * the request in flight and stops the rest.
  */
 export interface OwnerRun {
+  /** Stores the file, or returns the copy a failed earlier try already stored. */
   upload: (file: File) => Promise<Id<"_storage">>;
-  /** Throws unless the confirming owner is still current; call before the final mutation. */
+  /** Throws unless the confirming owner is still current. */
   ensureCurrent: () => void;
+  /**
+   * Call right before the submit mutation. Checks the owner, then gives up
+   * this run's stored files: the server attaches them or refuses them, and
+   * either way a later try uploads its own.
+   */
+  handOver: () => void;
+}
+
+/**
+ * How long a stored file may be reused. The server keeps an unattached upload
+ * for 24 hours (UPLOAD_TTL_MS in convex/submissions.ts), so an hour leaves
+ * room for slow uploads and a wrong clock.
+ */
+const REUSE_MS = 60 * 60_000;
+
+interface StoredFile {
+  /** The signal of the owner session that uploaded it; a new sign-in has another. */
+  session: AbortSignal;
+  assignmentCanvasId: number;
+  /** SHA-256 of the exact bytes sent. */
+  hash: string;
+  storageId: Id<"_storage">;
+  at: number;
+}
+
+/** Uploads no submission has used yet, so a retry sends only what is missing. */
+const storedFiles = new WeakMap<File, StoredFile>();
+
+/** Null where the browser cannot hash (an insecure origin); the file is then never reused. */
+async function hashOf(bytes: ArrayBuffer): Promise<string | null> {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
 }
 
 /** Rejects once `signal` aborts; a later result is ignored. */
@@ -35,7 +72,7 @@ function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
  * and records it as the token's user in the same request. The token is the one
  * the Convex client uses: native Convex audience, or Clerk's "convex" template.
  */
-export function useOwnerBoundUploads(): () => OwnerRun {
+export function useOwnerBoundUploads(assignmentCanvasId: number): () => OwnerRun {
   const lifetime = useOwnerLifetime();
   const clerk = useClerk();
   const { getToken, sessionClaims } = useAuth();
@@ -53,8 +90,27 @@ export function useOwnerBoundUploads(): () => OwnerRun {
       const signedOut = reported === null && clerk.loaded && clerk.status === "ready";
       if (signal.aborted || signedOut || (reported != null && reported.id !== owner)) throw new UploadError(OWNER_CHANGED);
     };
+    const used: File[] = [];
     const upload = async (file: File): Promise<Id<"_storage">> => {
       ensureCurrent();
+      // Read the file on every try. It can change on disk after it was chosen:
+      // the browser then fails the read or returns the new bytes, and a stored
+      // copy counts only if it holds these exact bytes.
+      const bytes = await file.arrayBuffer().catch(() => null);
+      ensureCurrent();
+      if (bytes === null) {
+        throw new UploadError(`"${file.name}" could not be read. If you changed or moved it, remove it here and choose it again. Nothing was submitted.`);
+      }
+      const hash = await hashOf(bytes);
+      ensureCurrent();
+      used.push(file);
+      const earlier = storedFiles.get(file);
+      if (
+        earlier !== undefined && earlier.session === signal && earlier.assignmentCanvasId === assignmentCanvasId
+        && earlier.hash === hash && Date.now() - earlier.at < REUSE_MS
+      ) return earlier.storageId;
+      storedFiles.delete(file);
+      const at = Date.now();
       const token = await unlessAborted(getToken(nativeToken ? {} : { template: "convex" }), signal);
       ensureCurrent();
       // The owner is still live, so this is Clerk failing to answer, not a sign-out.
@@ -63,7 +119,7 @@ export function useOwnerBoundUploads(): () => OwnerRun {
       const response = await fetch(`${import.meta.env.VITE_CONVEX_SITE_URL}/submissions/upload`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type || "application/octet-stream" },
-        body: file,
+        body: bytes,
         signal,
       }).catch((error: unknown) => {
         if (signal.aborted) throw new UploadError(OWNER_CHANGED);
@@ -74,8 +130,13 @@ export function useOwnerBoundUploads(): () => OwnerRun {
       if (!response.ok || reply.storageId === undefined) {
         throw new UploadError(`"${file.name}" did not upload${reply.error ? `: ${reply.error}` : ` (error ${response.status})`}.`);
       }
+      if (hash !== null) storedFiles.set(file, { session: signal, assignmentCanvasId, hash, storageId: reply.storageId, at });
       return reply.storageId;
     };
-    return { upload, ensureCurrent };
-  }, [lifetime, clerk, getToken, nativeToken]);
+    const handOver = () => {
+      ensureCurrent();
+      for (const file of used) storedFiles.delete(file);
+    };
+    return { upload, ensureCurrent, handOver };
+  }, [lifetime, clerk, getToken, nativeToken, assignmentCanvasId]);
 }
