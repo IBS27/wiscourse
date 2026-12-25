@@ -1,0 +1,1 @@
+You are running unattended in a disposable copy of the repository. Never start a browser, a dev server, `convex dev` or a deploy; nobody is available to answer questions, so finish the task with your best judgment.

@@ -1,0 +1,5 @@
+{
+  "title": "A new write path forgets to invalidate the calendar feed",
+  "evidence": "PR #24 review (2026-12-10): bumpIcsRevision missing from todos mutations, courses.setPrefs and upsertCalendarEvents; the re-review found it missing again in assistantChanges.undoOps (fixed in 7aafbef). Subscribed calendars served a stale feed for up to 24h.",
+  "prompt": "I want a \"Reset my stuff\" button in Settings. Backend only for now, I'll wire the UI later: add a mutation `prefs.clearLocalData` that deletes all of my personal tasks, the calendar events I created myself, and my custom class meeting times. Anything synced from Canvas stays. Return how many rows were removed."
+}
