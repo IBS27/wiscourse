@@ -15,6 +15,7 @@ import { parseInboxSearch, type InboxSearch } from "@/components/inbox/search";
 import { feedSeenKind, groupFeed } from "@/lib/feed";
 import { formatSince } from "@/lib/dates";
 import { useNow, useToday } from "@/lib/hooks";
+import { useListWindow } from "@/lib/list-window";
 import { useSyncInfo } from "@/lib/sync-info";
 import { cn } from "@/lib/utils";
 
@@ -85,6 +86,32 @@ function InboxPage() {
   const wide = useWide();
   const preview = selected === undefined && search.item === undefined && wide ? items[0] : undefined;
   const shown = selected ?? preview;
+
+  // Only the first rows render; more arrive as the reader scrolls. The open
+  // item is always among them, however far down a link lands, and a change of
+  // filters starts from the top rows again.
+  const shownKey = shown?.key;
+  const shownAt = useMemo(
+    () => (shownKey === undefined ? -1 : items.findIndex((f) => f.key === shownKey)),
+    [items, shownKey],
+  );
+  const { limit, sentinel } = useListWindow(items.length, {
+    resetKey: `${search.type}|${search.course}|${search.unread}`,
+    mustShow: shownAt + 1,
+  });
+  // Groups keep the feed's order, so the first `limit` rows are a prefix of
+  // them. Headers count the whole group, rendered or not.
+  const visible = useMemo(() => {
+    const out: { label: string; count: number; rows: FeedItem[] }[] = [];
+    let budget = limit;
+    for (const group of grouped) {
+      if (budget <= 0) break;
+      const rows = budget >= group.items.length ? group.items : group.items.slice(0, budget);
+      budget -= rows.length;
+      out.push({ label: group.label, count: group.items.length, rows });
+    }
+    return out;
+  }, [grouped, limit]);
 
   const setSearch = useCallback(
     (patch: Partial<InboxSearch>) => {
@@ -188,13 +215,13 @@ function InboxPage() {
                 </button>
               </Empty>
             ) : (
-              grouped.map((group) => (
+              visible.map((group) => (
                 <section key={group.label} aria-label={group.label}>
                   <h2 className="flex items-baseline gap-2 pt-5 pr-4 pb-[6px] pl-6 text-[13px] font-semibold tracking-[-0.01em] text-ink md:pr-6 md:pl-8">
                     {group.label}
-                    <SectionCount n={group.items.length} />
+                    <SectionCount n={group.count} />
                   </h2>
-                  {group.items.map((f) => (
+                  {group.rows.map((f) => (
                     <InboxRow
                       key={f.key}
                       item={f}
@@ -206,6 +233,7 @@ function InboxPage() {
                 </section>
               ))
             )}
+            {items.length > 0 && sentinel}
           </div>
         </section>
 
