@@ -15,7 +15,9 @@ const OWNER_CHANGED = "Your account changed before this finished. Nothing was su
  * the request in flight and stops the rest.
  */
 export interface OwnerRun {
-  /** Stores the file, or returns the copy a failed earlier try already stored. */
+  /** Whether an earlier try stored this file and `upload` may not need to send it. */
+  mayReuse: (file: File) => boolean;
+  /** Stores the file, or returns the copy an earlier try stored if it still matches. */
   upload: (file: File) => Promise<Id<"_storage">>;
   /** Throws unless the confirming owner is still current. */
   ensureCurrent: () => void;
@@ -38,8 +40,8 @@ interface StoredFile {
   /** The signal of the owner session that uploaded it; a new sign-in has another. */
   session: AbortSignal;
   assignmentCanvasId: number;
-  /** SHA-256 of the exact bytes sent. */
-  hash: string;
+  /** The server's hash of the bytes it stored. */
+  sha256: string;
   storageId: Id<"_storage">;
   at: number;
 }
@@ -47,13 +49,20 @@ interface StoredFile {
 /** Uploads no submission has used yet, so a retry sends only what is missing. */
 const storedFiles = new WeakMap<File, StoredFile>();
 
-/** Null where the browser cannot hash (an insecure origin); the file is then never reused. */
-async function hashOf(bytes: ArrayBuffer): Promise<string | null> {
+/**
+ * Whether the file on disk still has the stored bytes. A File's size and
+ * lastModified are fixed when it is chosen and miss later edits, so this
+ * reads the content. False whenever that is not certain (the browser cannot
+ * read or hash it), and the file is then uploaded again.
+ */
+async function matches(file: File, sha256: string): Promise<boolean> {
   try {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+    // Convex documents hex; base64 is accepted too.
+    return sha256 === Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")
+      || sha256 === btoa(String.fromCharCode(...digest));
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -90,25 +99,21 @@ export function useOwnerBoundUploads(assignmentCanvasId: number): () => OwnerRun
       const signedOut = reported === null && clerk.loaded && clerk.status === "ready";
       if (signal.aborted || signedOut || (reported != null && reported.id !== owner)) throw new UploadError(OWNER_CHANGED);
     };
+    const reusable = (file: File): StoredFile | null => {
+      const earlier = storedFiles.get(file);
+      return earlier !== undefined && earlier.session === signal && earlier.assignmentCanvasId === assignmentCanvasId
+        && Date.now() - earlier.at < REUSE_MS ? earlier : null;
+    };
     const used: File[] = [];
     const upload = async (file: File): Promise<Id<"_storage">> => {
       ensureCurrent();
-      // Read the file on every try. It can change on disk after it was chosen:
-      // the browser then fails the read or returns the new bytes, and a stored
-      // copy counts only if it holds these exact bytes.
-      const bytes = await file.arrayBuffer().catch(() => null);
-      ensureCurrent();
-      if (bytes === null) {
-        throw new UploadError(`"${file.name}" could not be read. If you changed or moved it, remove it here and choose it again. Nothing was submitted.`);
-      }
-      const hash = await hashOf(bytes);
-      ensureCurrent();
       used.push(file);
-      const earlier = storedFiles.get(file);
-      if (
-        earlier !== undefined && earlier.session === signal && earlier.assignmentCanvasId === assignmentCanvasId
-        && earlier.hash === hash && Date.now() - earlier.at < REUSE_MS
-      ) return earlier.storageId;
+      const earlier = reusable(file);
+      if (earlier !== null) {
+        const same = await matches(file, earlier.sha256);
+        ensureCurrent();
+        if (same) return earlier.storageId;
+      }
       storedFiles.delete(file);
       const at = Date.now();
       const token = await unlessAborted(getToken(nativeToken ? {} : { template: "convex" }), signal);
@@ -119,24 +124,24 @@ export function useOwnerBoundUploads(assignmentCanvasId: number): () => OwnerRun
       const response = await fetch(`${import.meta.env.VITE_CONVEX_SITE_URL}/submissions/upload`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type || "application/octet-stream" },
-        body: bytes,
+        body: file,
         signal,
       }).catch((error: unknown) => {
         if (signal.aborted) throw new UploadError(OWNER_CHANGED);
         throw error;
       });
-      const reply = (await response.json().catch(() => ({}))) as { storageId?: Id<"_storage">; error?: string };
+      const reply = (await response.json().catch(() => ({}))) as { storageId?: Id<"_storage">; sha256?: string | null; error?: string };
       ensureCurrent();
       if (!response.ok || reply.storageId === undefined) {
         throw new UploadError(`"${file.name}" did not upload${reply.error ? `: ${reply.error}` : ` (error ${response.status})`}.`);
       }
-      if (hash !== null) storedFiles.set(file, { session: signal, assignmentCanvasId, hash, storageId: reply.storageId, at });
+      if (reply.sha256) storedFiles.set(file, { session: signal, assignmentCanvasId, sha256: reply.sha256, storageId: reply.storageId, at });
       return reply.storageId;
     };
     const handOver = () => {
       ensureCurrent();
       for (const file of used) storedFiles.delete(file);
     };
-    return { upload, ensureCurrent, handOver };
+    return { mayReuse: (file) => reusable(file) !== null, upload, ensureCurrent, handOver };
   }, [lifetime, clerk, getToken, nativeToken, assignmentCanvasId]);
 }

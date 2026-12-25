@@ -16,7 +16,7 @@ const world = vi.hoisted(() => ({
   submit: (async () => undefined) as (args: unknown) => Promise<unknown>,
 }));
 vi.mock("@clerk/clerk-react", () => ({
-  useClerk: () => ({ user: { id: world.user }, loaded: true, status: "ready" }),
+  useClerk: () => ({ get user() { return { id: world.user }; }, loaded: true, status: "ready" }),
   useAuth: () => ({ getToken: async () => `h.${btoa(JSON.stringify({ sub: world.user }))}.s`, sessionClaims: { aud: "convex" } }),
 }));
 vi.mock("@tanstack/react-router", () => ({ Link: () => null }));
@@ -38,6 +38,8 @@ let sent: string[];
 let dropNext: Map<string, Drop>;
 let submitReply: "ok" | "lost" | "refused";
 let keys: string[];
+/** How many times the page itself read a file's content. */
+let reads: number;
 
 beforeEach(async () => {
   // setImmediate stays real, so nothing here waits on the clock. The scheduled
@@ -48,6 +50,7 @@ beforeEach(async () => {
   dropNext = new Map();
   submitReply = "ok";
   keys = [];
+  reads = 0;
   t = backend();
   await t.run(async (ctx) => {
     for (const userId of ["student", "other"]) {
@@ -66,8 +69,8 @@ beforeEach(async () => {
     if (reply === "lost") throw new Error("connection lost");
     return id;
   };
-  vi.stubGlobal("fetch", async (_url: string, init: { body: ArrayBuffer }) => {
-    const text = Buffer.from(init.body).toString();
+  vi.stubGlobal("fetch", async (_url: string, init: { body: File }) => {
+    const text = onDisk(init.body);
     sent.push(text);
     const drop = dropNext.get(text) ?? "none";
     dropNext.delete(text);
@@ -83,11 +86,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const disks = new WeakMap<File, { text: string | null }>();
+/** What the browser would send for a File body. */
+function onDisk(file: File): string {
+  const text = disks.get(file)!.text;
+  if (text === null) throw new TypeError("Failed to fetch");
+  return text;
+}
 /** A picked file whose content on disk can change, or become unreadable. */
 function pick(name: string) {
   const disk: { text: string | null } = { text: name };
   const file = new File([name], `${name}.pdf`);
+  disks.set(file, disk);
   file.arrayBuffer = async () => {
+    reads++;
     if (disk.text === null) throw new DOMException("changed", "NotReadableError");
     return new TextEncoder().encode(disk.text).buffer as ArrayBuffer;
   };
@@ -133,6 +145,8 @@ it("sends only the missing files after a dropped upload, in the order shown", as
   dropNext.set("c", "request");
   expect(await confirm()).not.toBeNull();
   expect(sent).toEqual(["a", "b", "c"]);
+  // The first try hands the File to the browser and never loads it.
+  expect(reads).toBe(0);
   expect(await submissions()).toEqual([]);
 
   // Stored without the reply arriving: this tab cannot know, so it sends c again.
@@ -181,14 +195,30 @@ it("never submits the old version of a file edited after it was stored", async (
 
   // Browsers that notice the edit refuse to read the file.
   a.disk.text = null;
-  expect(await confirm()).toContain('"a.pdf" could not be read');
-  expect(sent).toEqual([]);
+  expect(await confirm()).not.toBeNull();
+  expect(sent).toEqual(["b"]);
   expect(await submissions()).toEqual([]);
 
   // Browsers that do not notice return the new bytes.
   a.disk.text = "a2";
   expect(await confirm()).toBeNull();
-  expect(sent).toEqual(["a2", "b"]);
+  expect(sent).toEqual(["a2"]);
+  expect(await submissions()).toEqual([["a2", "b"]]);
+});
+
+it("catches an edit made while the retry is uploading another file", async () => {
+  render(open());
+  const [a, b] = [pick("a"), pick("b")];
+  start(a.file, b.file);
+  dropNext.set("b", "request");
+  await confirm();
+  const network = fetch;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.body === b.file) a.disk.text = "a2";
+    return await network(url, init);
+  });
+  expect(await confirm()).toBeNull();
+  expect(sent).toEqual(["b", "a2"]);
   expect(await submissions()).toEqual([["a2", "b"]]);
 });
 
@@ -213,14 +243,14 @@ it("recovers when the server no longer has a stored file", async () => {
 
 it("stops when the account changes during a retry", async () => {
   render(open());
-  const b = pick("b").file;
-  start(pick("a").file, b);
+  const a = pick("a").file;
+  start(a, pick("b").file);
   dropNext.set("b", "request");
   await confirm();
-  const read = b.arrayBuffer.bind(b);
-  b.arrayBuffer = async () => { world.user = "other"; return await read(); };
+  const read = a.arrayBuffer.bind(a);
+  a.arrayBuffer = async () => { world.user = "other"; return await read(); };
   expect(await confirm()).toContain("Your account changed");
-  expect(sent).toEqual([]);
+  expect(sent).toEqual(["b"]);
   expect(await submissions()).toEqual([]);
 });
 
@@ -234,22 +264,25 @@ it("uploads fresh once a stored file is an hour old", async () => {
   expect(sent).toEqual(["a", "b"]);
 });
 
-it("uploads fresh where the browser cannot hash", async () => {
+it.each([
+  ["the browser cannot hash", "0".repeat(64), false],
+  ["the server sends no hash", undefined, true],
+])("uploads fresh when %s", async (_name, sha256, canHash) => {
   // The test backend hashes too, so this one uses a stand-in for it.
-  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  if (!canHash) vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   world.submit = async () => "row";
-  vi.stubGlobal("fetch", async (_url: string, init: { body: ArrayBuffer }) => {
-    const text = Buffer.from(init.body).toString();
+  vi.stubGlobal("fetch", async (_url: string, init: { body: File }) => {
+    const text = onDisk(init.body);
     sent.push(text);
     if (dropNext.delete(text)) throw new TypeError("Failed to fetch");
-    return new Response(JSON.stringify({ storageId: text }));
+    return new Response(JSON.stringify({ storageId: text, sha256 }));
   });
   render(open());
   start(pick("a").file, pick("b").file);
   dropNext.set("b", "request");
   await confirm();
   expect(await confirm()).toBeNull();
-  expect(sent).toEqual(["a", "b"]);
+  expect([...sent].sort()).toEqual(["a", "b"]);
 });
 
 it.each([

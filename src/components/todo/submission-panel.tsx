@@ -4,7 +4,6 @@ import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
 import { AlertTriangle, Check, FileUp, Link2, Loader2, RotateCw, Type, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import type { Id } from "../../../convex/_generated/dataModel";
 import type { OutboxView } from "../../../convex/submissions";
 import type { TodoItem } from "../../../convex/todos";
 import {
@@ -19,7 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useDiscardDrafts, useDraft, useKeptDraft } from "@/lib/drafts";
-import { UploadError, useOwnerBoundUploads } from "@/lib/submission-upload";
+import { UploadError, useOwnerBoundUploads, type OwnerRun } from "@/lib/submission-upload";
 import { dayKeyOf, formatDayShort, formatTime } from "@/lib/dates";
 import { errorMessage } from "@/lib/ask";
 import { useNow } from "@/lib/hooks";
@@ -181,9 +180,9 @@ function Composer({ item, panel }: { item: TodoItem; panel: Panel }) {
           panel={panel}
           content={pending}
           onCancel={() => setConfirming(null)}
-          send={async (report, upload) => {
+          send={async (report, run) => {
             const content = kind === "file"
-              ? { kind, files: await uploadFiles(files, report, upload) }
+              ? { kind, files: await uploadFiles(files, report, run) }
               : kind === "text" ? { kind, text } : { kind, url };
             report("Adding to the outbox…");
             return { clientKey: confirming, content };
@@ -268,21 +267,22 @@ function FilePicker({ files, setFiles, allowed }: { files: File[]; setFiles: (ne
   );
 }
 
-type Upload = (file: File) => Promise<Id<"_storage">>;
-
 /**
  * Stores the files in Convex first, so delivery does not depend on this tab.
- * `upload` is owner-bound: if the account changes it throws, and no later
- * file is sent. After a failure, trying again sends only the files not yet
- * stored.
+ * `run.upload` is owner-bound: if the account changes it throws, and no later
+ * file is sent. On a retry the files an earlier try stored come last, so each
+ * is compared with the disk right before the submission. The result keeps the
+ * order shown.
  */
-async function uploadFiles(files: File[], report: (status: string) => void, upload: Upload) {
-  const stored = [];
-  for (const [i, file] of files.entries()) {
+async function uploadFiles(files: File[], report: (status: string) => void, run: OwnerRun) {
+  const reused = new Set(files.filter(run.mayReuse));
+  const order = [...files.filter((f) => !reused.has(f)), ...reused];
+  const ids = new Map<File, Awaited<ReturnType<OwnerRun["upload"]>>>();
+  for (const [i, file] of order.entries()) {
     report(`Uploading ${i + 1} of ${files.length}…`);
-    stored.push({ storageId: await upload(file), name: file.name });
+    ids.set(file, await run.upload(file));
   }
-  return stored;
+  return files.map((file) => ({ storageId: ids.get(file)!, name: file.name }));
 }
 
 // ---------------------------------------------------------------------------
@@ -308,7 +308,7 @@ function ConfirmDialog({
   panel: Panel;
   content: Pending;
   onCancel: () => void;
-  send?: (report: (status: string) => void, upload: Upload) => Promise<Omit<SubmitArgs, "assignmentCanvasId" | "confirmed">>;
+  send?: (report: (status: string) => void, run: OwnerRun) => Promise<Omit<SubmitArgs, "assignmentCanvasId" | "confirmed">>;
   resend?: OutboxView;
   onQueued: () => void;
 }) {
@@ -333,7 +333,7 @@ function ConfirmDialog({
         run.ensureCurrent();
         await sendAgain({ id: resend.id, confirmed: true });
       } else {
-        const args = await send!(setStatus, run.upload);
+        const args = await send!(setStatus, run);
         run.handOver();
         await submit({ ...args, assignmentCanvasId: item.canvasId!, confirmed: true });
       }

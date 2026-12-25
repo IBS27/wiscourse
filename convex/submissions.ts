@@ -223,16 +223,17 @@ export const uploadFile = httpAction(async (ctx, request) => {
   if (blob.size === 0) return uploadReply({ error: "This file is empty." }, 400);
   if (blob.size > MAX_FILE_BYTES) return uploadReply({ error: "Files must be 20 MB or smaller." }, 413);
   const storageId = await ctx.storage.store(blob);
-  await ctx.runMutation(internal.submissions.recordUpload, { userId: identity.subject, storageId });
-  return uploadReply({ storageId }, 200);
+  const sha256 = await ctx.runMutation(internal.submissions.recordUpload, { userId: identity.subject, storageId });
+  // The hash lets a retry check that this is still the file on the student's disk.
+  return uploadReply({ storageId, sha256 }, 200);
 });
 
 export const uploadPreflight = httpAction(async () => new Response(null, { status: 204, headers: UPLOAD_CORS }));
 
-/** Records who stored a file; only `uploadFile` calls this. */
+/** Records who stored a file and returns its hash; only `uploadFile` calls this. */
 export const recordUpload = internalMutation({
   args: { userId: v.string(), storageId: v.id("_storage") },
-  returns: v.null(),
+  returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => {
     const now = Date.now();
     // Uploads never attached to a submission expire; clear a few each time.
@@ -246,7 +247,7 @@ export const recordUpload = internalMutation({
       await ctx.db.delete(upload._id);
     }
     await ctx.db.insert("submissionUploads", { userId: args.userId, storageId: args.storageId, expiresAt: now + UPLOAD_TTL_MS });
-    return null;
+    return (await ctx.db.system.get(args.storageId))?.sha256 ?? null;
   },
 });
 

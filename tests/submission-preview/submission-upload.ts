@@ -12,6 +12,7 @@ export function useOwnerBoundUploads(): () => OwnerRun {
   return useCallback(() => ({
     ensureCurrent: () => {},
     handOver: () => {},
+    mayReuse: () => false,
     upload: async (file: File): Promise<Id<"_storage">> => {
       const response = await fetch("/__mock/upload", {
         method: "POST",
