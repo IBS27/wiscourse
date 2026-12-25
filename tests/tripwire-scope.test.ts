@@ -114,6 +114,30 @@ it("does not advance the snapshot past a slice that failed", async () => {
   expect((await probe()).requests).toBe(1);
 });
 
+it("runs the full delta for any change once the last one is six hours old", async () => {
+  const { probe } = await setup();
+  await probe();
+  vi.setSystemTime(Date.now() + 7 * 3_600_000);
+  expect((await probe()).requests).toBe(1); // nothing changed: still only the probe
+  expect((await probe(["Conversation"])).requests).toBe(FULL_DELTA);
+  expect((await probe(["Conversation"])).requests).toBe(1);
+});
+
+it("pauses between tries when the delta keeps failing, then recovers", async () => {
+  const { probe } = await setup();
+  await probe();
+  canvas.fail("modules", "rateLimit", 3);
+  for (let i = 0; i < 3; i++) expect((await probe(i === 0 ? ["Submission"] : [])).error).toBeDefined();
+  const settled = (await probe()).state!;
+  for (let i = 0; i < 5; i++) expect((await probe(["Submission"])).requests).toBe(1);
+  expect((await probe()).state?.tripwireSnapshot).toBe(settled.tripwireSnapshot);
+  vi.setSystemTime(Date.now() + 15 * 60_000);
+  const recovered = await probe();
+  expect(recovered.requests).toBe(FULL_DELTA);
+  expect(recovered.state?.tripwireSnapshot).toBe(JSON.stringify(summary()));
+  expect(recovered.state?.deltaFailures).toBeUndefined();
+});
+
 it("falls back to the full delta whenever the comparison is not certain", () => {
   const row = (type: string, count: number, more = {}) => ({ type, count, unread_count: 0, ...more });
   const base = [row("Announcement", 1), row("Conversation", 1), row("Message", 1, { notification_category: "Due Date" })];

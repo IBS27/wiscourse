@@ -50,7 +50,7 @@ import {
 } from "./credentials";
 import { ensureSyncSchedule } from "./syncSchedule";
 import { DISPATCH_TICK_MS, nextTripwireAt } from "./lib/syncCadence";
-import { tripwireScope } from "./lib/tripwireScope";
+import { planTripwire } from "./lib/tripwireScope";
 import {
   CanvasAuthError,
   tolerateDisabledTab,
@@ -262,7 +262,7 @@ export const tripwireUser = internalAction({
       const state = await ctx.runQuery(internal.syncStore.getSyncState, {
         userId: args.userId,
       });
-      const scope = tripwireScope(state?.tripwireSnapshot, snapshot);
+      const scope = planTripwire(state, snapshot, Date.now());
       await ctx.runMutation(internal.syncStore.recordSyncResult, {
         userId: args.userId,
         kind: "tripwire",
@@ -271,10 +271,15 @@ export const tripwireUser = internalAction({
         tripwireSnapshot: scope === "none" ? snapshot : undefined,
         rateLimitRemaining: session.rateLimitRemaining(),
       });
-      if (scope === "full") {
-        await runDeltaSync(ctx, args.userId, session, snapshot);
-      } else if (scope === "announcements") {
-        await runAnnouncementSync(ctx, args.userId, session, deltaSinceMs(state), snapshot);
+      try {
+        if (scope === "full") {
+          await runDeltaSync(ctx, args.userId, session, snapshot);
+        } else if (scope === "announcements") {
+          await runAnnouncementSync(ctx, args.userId, session, deltaSinceMs(state), snapshot);
+        }
+      } catch (error) {
+        await ctx.runMutation(internal.syncStore.recordDeltaFailure, { userId: args.userId });
+        throw error;
       }
     } catch (error) {
       await handleSyncError(ctx, args.userId, error, credential);

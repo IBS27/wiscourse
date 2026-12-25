@@ -175,6 +175,24 @@ export const setSyncStatus = internalMutation({
   },
 });
 
+/** Counts a failed delta, so a course that keeps failing is retried less often. */
+export const recordDeltaFailure = internalMutation({
+  args: { userId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const state = await ctx.db
+      .query("syncState")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .unique();
+    if (state === null) return null;
+    await ctx.db.patch(state._id, {
+      deltaFailures: (state.deltaFailures ?? 0) + 1,
+      deltaFailedAt: Date.now(),
+    });
+    return null;
+  },
+});
+
 export const recordSyncResult = internalMutation({
   args: {
     userId: v.string(),
@@ -202,6 +220,11 @@ export const recordSyncResult = internalMutation({
     }
     if (args.tripwireSnapshot !== undefined) {
       patch.tripwireSnapshot = args.tripwireSnapshot;
+    }
+    // A saved snapshot means its work is done; a full sync covers it too.
+    if (args.tripwireSnapshot !== undefined || args.kind === "full") {
+      patch.deltaFailures = undefined;
+      patch.deltaFailedAt = undefined;
     }
     if (state) {
       await ctx.db.patch(state._id, patch);

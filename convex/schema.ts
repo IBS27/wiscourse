@@ -803,6 +803,9 @@ export default defineSchema({
     lastTripwireAt: v.optional(v.number()),
     lastDeltaSyncAt: v.optional(v.number()),
     lastFullSyncAt: v.optional(v.number()),
+    // Failed deltas in a row, and when the last one failed.
+    deltaFailures: v.optional(v.number()),
+    deltaFailedAt: v.optional(v.number()),
     syncLeaseStartedAt: v.optional(v.number()),
     syncFullRequested: v.optional(v.boolean()),
     rateLimitRemaining: v.optional(v.number()),

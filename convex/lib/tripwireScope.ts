@@ -15,6 +15,17 @@
 
 export type TripwireScope = "none" | "announcements" | "full";
 
+/**
+ * A change of any type runs the full delta once the last one is this old, so
+ * what the narrow scopes skip (module progress, edits Canvas does not count)
+ * is not left waiting for the nightly sync.
+ */
+export const FULL_DELTA_MAX_AGE_MS = 6 * 60 * 60_000;
+
+// After this many failed deltas in a row, wait between tries.
+const FAILURES_BEFORE_PAUSE = 3;
+const FAILURE_PAUSE_MS = 15 * 60_000;
+
 /** Activity types whose changes cannot affect anything wiscourse stores. */
 const UNMIRRORED_TYPES = new Set(["Conversation"]);
 
@@ -37,6 +48,29 @@ function rowsByType(snapshot: string): Map<string, string> | undefined {
   }
   // Several rows can share a type; their order carries no meaning.
   return new Map([...rows].map(([type, list]) => [type, list.sort().join("\n")]));
+}
+
+export interface TripwireState {
+  tripwireSnapshot?: string;
+  lastDeltaSyncAt?: number;
+  lastFullSyncAt?: number;
+  deltaFailures?: number;
+  deltaFailedAt?: number;
+}
+
+/** The work for this probe. "paused": there is work, but deltas keep failing. */
+export function planTripwire(
+  state: TripwireState | null,
+  snapshot: string,
+  now: number,
+): TripwireScope | "paused" {
+  if (snapshot === state?.tripwireSnapshot) return "none";
+  const last = state?.lastDeltaSyncAt ?? state?.lastFullSyncAt ?? 0;
+  const scope = now - last > FULL_DELTA_MAX_AGE_MS ? "full" : tripwireScope(state?.tripwireSnapshot, snapshot);
+  const paused =
+    (state?.deltaFailures ?? 0) >= FAILURES_BEFORE_PAUSE &&
+    now - (state?.deltaFailedAt ?? 0) < FAILURE_PAUSE_MS;
+  return scope !== "none" && paused ? "paused" : scope;
 }
 
 export function tripwireScope(
