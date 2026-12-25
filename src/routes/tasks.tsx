@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AgendaItem } from "@/components/agenda/agenda-item";
 import { buildAgenda, isDone } from "@/lib/agenda";
+import { firstRows, useGradualRows } from "@/lib/gradual-rows";
 import { courseLabel, courseStyle, useCourses, useNow, useToday } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
@@ -193,16 +194,25 @@ function GroupedList({ items, view, todayKey, now }: { items: TodoItem[]; view: 
     return { buckets: openBuckets, undated: undatedList, handled: handledList };
   }, [items, view, todayKey, now]);
 
-  if (view !== "open") {
-    return <Section title={view === "done" ? "Done" : "Undated"} detail={view === "done" ? "Most recent first" : undefined} items={items} todayKey={todayKey} now={now} />;
-  }
+  const sections: { id: string; title: string; detail?: string; red?: boolean; items: TodoItem[] }[] =
+    view !== "open"
+      ? [{ id: view, title: view === "done" ? "Done" : "Undated", detail: view === "done" ? "Most recent first" : undefined, items }]
+      : buckets.map((b) => ({ id: b.id, title: b.title, detail: b.detail, red: b.id === "overdue", items: b.items }));
+  if (view === "open" && undated.length > 0) sections.push({ id: "undated", title: "Undated", items: undated });
+
+  // The first rows render at once and the rest follow by themselves, in
+  // reading order across the sections. Headers count the whole section.
+  const total = sections.reduce((n, section) => n + section.items.length, 0);
+  const limit = useGradualRows(total);
+  const visible = firstRows(sections, limit);
+
   return (
     <>
-      {buckets.map((b) => (
-        <Section key={b.id} title={b.title} detail={b.detail} items={b.items} red={b.id === "overdue"} todayKey={todayKey} now={now} />
+      {visible.map((section) => (
+        <Section key={section.id} title={section.title} detail={section.detail} items={section.rows} count={section.items.length} red={section.red} todayKey={todayKey} now={now} />
       ))}
-      {undated.length > 0 && <Section title="Undated" items={undated} todayKey={todayKey} now={now} />}
-      {handled.length > 0 && <HandledSection items={handled} todayKey={todayKey} now={now} />}
+      {/* Last on the page, so it waits for every row above it. */}
+      {handled.length > 0 && limit >= total && <HandledSection items={handled} todayKey={todayKey} now={now} />}
     </>
   );
 }
@@ -222,18 +232,26 @@ function HandledSection({ items, todayKey, now }: { items: TodoItem[]; todayKey:
         <span className="text-[12.5px] text-ink-3">Canvas has these; mark them done to clear them</span>
         <SectionCount n={items.length} sep />
       </button>
-      {open && items.map((it, i) => <AgendaItem key={it.key} item={it} first={i === 0} todayKey={todayKey} now={now} />)}
+      {open && <HandledRows items={items} todayKey={todayKey} now={now} />}
     </section>
   );
 }
 
-function Section({ title, detail, items, red, todayKey, now }: { title: string; detail?: string; items: TodoItem[]; red?: boolean; todayKey: string; now: number }) {
+function HandledRows({ items, todayKey, now }: { items: TodoItem[]; todayKey: string; now: number }) {
+  const limit = useGradualRows(items.length);
+  return items.slice(0, limit).map((it, i) => (
+    <AgendaItem key={it.key} item={it} first={i === 0} todayKey={todayKey} now={now} />
+  ));
+}
+
+/** `items` are the rows to render; `count` is how many the section holds in all. */
+function Section({ title, detail, items, count, red, todayKey, now }: { title: string; detail?: string; items: TodoItem[]; count: number; red?: boolean; todayKey: string; now: number }) {
   return (
     <section>
       <div className="flex items-baseline gap-2 px-4 pt-6 pb-2 md:px-6">
         <h2 className={cn("text-[13px] font-semibold tracking-[-0.005em] text-ink", red && "text-red")}>{title}</h2>
         {detail && <span className="text-[12.5px] text-ink-3">{detail}</span>}
-        <SectionCount n={items.length} sep={Boolean(detail)} />
+        <SectionCount n={count} sep={Boolean(detail)} />
       </div>
       {items.map((it, i) => (
         <AgendaItem key={it.key} item={it} first={i === 0} todayKey={todayKey} now={now} />
