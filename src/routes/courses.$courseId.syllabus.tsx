@@ -9,6 +9,7 @@ import { SyllabusFacts } from "@/components/course/syllabus-facts";
 import { SyllabusGrading } from "@/components/course/syllabus-grading";
 import { COURSE_CONTENT } from "@/components/course/content-width";
 import { courseColorVar, courseStyle, useCourses } from "@/lib/hooks";
+import { useFirstSyncing } from "@/lib/sync-info";
 
 export const Route = createFileRoute("/courses/$courseId/syllabus")({
   component: CourseSyllabus,
@@ -21,6 +22,7 @@ function CourseSyllabus() {
   const course = byId.get(canvasId);
   const detail = useQuery(api.courses.get, { canvasId });
   const facts = useQuery(api.courses.facts, { canvasId });
+  const firstSyncing = useFirstSyncing();
   const body = detail?.syllabusBody;
   const hasBody = body !== undefined && body.trim() !== "";
   // Only load fallback syllabus sources when the course has no inline syllabus body.
@@ -101,7 +103,7 @@ function CourseSyllabus() {
         </div>
       ) : (
         <p className="px-4 pt-5 text-[13px] text-ink-3 md:px-6">
-          No syllabus link found in synced course content.
+          {firstSyncing ? "Still syncing this course from Canvas…" : "No syllabus link found in synced course content."}
         </p>
       )}
     </div>

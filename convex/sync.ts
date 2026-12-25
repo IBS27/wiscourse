@@ -80,6 +80,11 @@ import { DAY_MS } from "./lib/time";
 // first 10 — chunking is mandatory, not an optimization.
 const CONTEXT_CODE_CHUNK = 10;
 
+// Assignment text a first sync may hold in memory between its early pass and
+// the main loop. Convex actions have a 64 MB heap; courses past this limit
+// just wait for the main loop.
+const EARLY_ASSIGNMENT_CHARS = 8_000_000;
+
 export const syncPool = new Workpool(components.syncWorkpool, {
   maxParallelism: 5,
   retryActionsByDefault: true,
@@ -334,15 +339,50 @@ async function runFullSync(
     (course) => usable(course) && !activeIds.has(course.id),
   );
 
+  // First sync, or a newly added course: show the courses, then their
+  // assignments, before the slow per-course details. The main loop below
+  // reuses these responses, so this adds no Canvas requests.
+  const firstIds: number[] = await ctx.runMutation(internal.syncStore.insertNewCourses, {
+    userId,
+    courses: [
+      ...activeCourses.map((course) =>
+        mapCourse(course, inlineCourseTabIds(course), "active", undefined, undefined),
+      ),
+      ...completedCourses.map((course) =>
+        mapCourse(course, inlineCourseTabIds(course), "completed", undefined, undefined),
+      ),
+    ],
+  });
+  const early = new Map<number, CanvasAssignment[] | undefined>();
+  let heldChars = 0;
+  for (const courseId of firstIds.filter((id) => activeIds.has(id))) {
+    if (heldChars >= EARLY_ASSIGNMENT_CHARS) break;
+    const assignments = await courseAssignments(client, courseId);
+    early.set(courseId, assignments);
+    if (assignments === undefined) continue;
+    for (const assignment of assignments) heldChars += assignment.description?.length ?? 0;
+    await ctx.runMutation(internal.syncStore.upsertAssignments, {
+      userId,
+      courseCanvasId: courseId,
+      assignments: assignments.map((assignment) => mapAssignment(assignment)),
+      logChanges: true,
+      prune: true,
+    });
+  }
+
   const courseUpserts: CourseUpsert[] = [];
   for (const course of activeCourses) {
     const tabs = await courseTabIds(client, course);
     const instructors = await courseInstructors(client, course.id);
     const syllabusBody = await courseSyllabus(client, course);
     const gradingScheme = await courseGradingScheme(client, course);
-    courseUpserts.push(
-      mapCourse({ ...course, syllabus_body: syllabusBody }, tabs, "active", instructors, gradingScheme),
-    );
+    const row = mapCourse({ ...course, syllabus_body: syllabusBody }, tabs, "active", instructors, gradingScheme);
+    courseUpserts.push(row);
+    // Each changed course rebuilds from its stored assignments. All of a
+    // first sync's courses at once can pass Convex's 16 MiB read limit.
+    if (firstIds.includes(course.id)) {
+      await ctx.runMutation(internal.syncStore.upsertCourses, { userId, courses: [row] });
+    }
   }
   for (const course of completedCourses) {
     courseUpserts.push(
@@ -357,17 +397,11 @@ async function runFullSync(
 
   for (const course of [...activeCourses, ...completedCourses]) {
     const active = activeIds.has(course.id);
-    const assignments = await tolerateDisabledTab<CanvasAssignment[] | undefined>(
-      () =>
-        client.getPaginated<CanvasAssignment>(
-          `/courses/${course.id}/assignments`,
-          {
-            "include[]": ["submission", "score_statistics"],
-            order_by: "due_at",
-          },
-        ),
-      undefined,
-    );
+    const wasEarly = early.has(course.id);
+    const assignments = wasEarly
+      ? early.get(course.id)
+      : await courseAssignments(client, course.id);
+    early.delete(course.id);
     const submissions =
       active && assignments !== undefined && assignments.length > 0
         ? await tolerateDisabledTab(
@@ -389,11 +423,16 @@ async function runFullSync(
       await ctx.runMutation(internal.syncStore.upsertAssignments, {
         userId,
         courseCanvasId: course.id,
-        assignments: assignments.map((assignment) =>
-          mapAssignment(assignment, submissionByAssignment.get(assignment.id)),
-        ),
+        assignments: assignments.map((assignment) => {
+          const fresh = submissionByAssignment.get(assignment.id);
+          // An early response is minutes old by now; take the whole newer
+          // submission so a score never pairs with another one's posted_at.
+          const current = wasEarly && fresh ? { ...assignment, submission: fresh } : assignment;
+          return mapAssignment(current, fresh);
+        }),
         logChanges: active,
         prune: true,
+        skipAutoDone: wasEarly,
       });
     }
 
@@ -636,6 +675,21 @@ async function handleSyncError(
   // Rethrow so the Workpool retries with backoff (covers transient Canvas
   // 5xx and rate-limit errors).
   throw error;
+}
+
+/** A course's assignments, or undefined when Canvas hides them. */
+async function courseAssignments(
+  client: CanvasClient,
+  courseCanvasId: number,
+): Promise<CanvasAssignment[] | undefined> {
+  return await tolerateDisabledTab<CanvasAssignment[] | undefined>(
+    () =>
+      client.getPaginated<CanvasAssignment>(`/courses/${courseCanvasId}/assignments`, {
+        "include[]": ["submission", "score_statistics"],
+        order_by: "due_at",
+      }),
+    undefined,
+  );
 }
 
 /**
