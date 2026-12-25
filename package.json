@@ -7,7 +7,8 @@
     "dev": "vite",
     "dev:backend": "convex dev",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b && tsc -p convex && tsc -p tsconfig.test.json",
+    "typecheck": "bun node_modules/typescript7/bin/tsc -b && bun node_modules/typescript7/bin/tsc -p convex && bun node_modules/typescript7/bin/tsc -p tsconfig.test.json",
+    "typecheck:ts6": "tsc -b && tsc -p convex && tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run"
@@ -60,6 +61,7 @@
     "jsdom": "^30.0.1",
     "typescript": "^6",
     "typescript-eslint": "^8.67.0",
+    "typescript7": "npm:typescript@^7.1.2",
     "vite": "^8.2.1",
     "vitest": "^5.0.0"
   }
