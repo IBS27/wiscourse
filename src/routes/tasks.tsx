@@ -16,8 +16,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AgendaItem } from "@/components/agenda/agenda-item";
 import { buildAgenda, isDone } from "@/lib/agenda";
+import { firstRows, useGradualRows } from "@/lib/gradual-rows";
 import { courseLabel, courseStyle, useCourses, useNow, useToday } from "@/lib/hooks";
-import { useListWindow } from "@/lib/list-window";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/tasks")({
@@ -166,33 +166,14 @@ function Tasks() {
             </span>
           </div>
         ) : (
-          <GroupedList
-            items={filtered}
-            view={view}
-            filterKey={`${view}|${source}|${semester}|${course}`}
-            todayKey={today}
-            now={now}
-          />
+          <GroupedList items={filtered} view={view} todayKey={today} now={now} />
         )}
       </div>
     </div>
   );
 }
 
-function GroupedList({
-  items,
-  view,
-  filterKey,
-  todayKey,
-  now,
-}: {
-  items: TodoItem[];
-  view: View;
-  /** Changes when the filters do: a different list starts from its top rows again. */
-  filterKey: string;
-  todayKey: string;
-  now: number;
-}) {
+function GroupedList({ items, view, todayKey, now }: { items: TodoItem[]; view: View; todayKey: string; now: number }) {
   const { buckets, undated, handled } = useMemo(() => {
     if (view !== "open") return { buckets: [], undated: [], handled: [] };
     const dated: TodoItem[] = [];
@@ -219,27 +200,18 @@ function GroupedList({
       : buckets.map((b) => ({ id: b.id, title: b.title, detail: b.detail, red: b.id === "overdue", items: b.items }));
   if (view === "open" && undated.length > 0) sections.push({ id: "undated", title: "Undated", items: undated });
 
-  // Only the first rows render; more arrive as the reader scrolls. The
-  // sections share one budget in reading order, and each header still counts
-  // every item in its section.
+  // The first rows render at once and the rest follow by themselves, in
+  // reading order across the sections. Headers count the whole section.
   const total = sections.reduce((n, section) => n + section.items.length, 0);
-  const { limit, sentinel } = useListWindow(total, { resetKey: filterKey });
-  const visible: ((typeof sections)[number] & { rows: TodoItem[] })[] = [];
-  let budget = limit;
-  for (const section of sections) {
-    if (budget <= 0) break;
-    const rows = budget >= section.items.length ? section.items : section.items.slice(0, budget);
-    budget -= rows.length;
-    visible.push({ ...section, rows });
-  }
+  const limit = useGradualRows(total);
+  const visible = firstRows(sections, limit);
 
   return (
     <>
       {visible.map((section) => (
         <Section key={section.id} title={section.title} detail={section.detail} items={section.rows} count={section.items.length} red={section.red} todayKey={todayKey} now={now} />
       ))}
-      {sentinel}
-      {/* Last on the page, so it waits until every row above it is rendered. */}
+      {/* Last on the page, so it waits for every row above it. */}
       {handled.length > 0 && limit >= total && <HandledSection items={handled} todayKey={todayKey} now={now} />}
     </>
   );
@@ -266,14 +238,10 @@ function HandledSection({ items, todayKey, now }: { items: TodoItem[]; todayKey:
 }
 
 function HandledRows({ items, todayKey, now }: { items: TodoItem[]; todayKey: string; now: number }) {
-  const { limit, sentinel } = useListWindow(items.length);
-  const shown = limit >= items.length ? items : items.slice(0, limit);
-  return (
-    <>
-      {shown.map((it, i) => <AgendaItem key={it.key} item={it} first={i === 0} todayKey={todayKey} now={now} />)}
-      {sentinel}
-    </>
-  );
+  const limit = useGradualRows(items.length);
+  return items.slice(0, limit).map((it, i) => (
+    <AgendaItem key={it.key} item={it} first={i === 0} todayKey={todayKey} now={now} />
+  ));
 }
 
 /** `items` are the rows to render; `count` is how many the section holds in all. */
