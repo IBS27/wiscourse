@@ -29,7 +29,10 @@ vi.mock("convex/react", () => ({
     convex.live.push({ query, args });
     return args !== "skip" && seenList(query) ? convex.seenRows : undefined;
   },
-  useMutation: () => vi.fn(),
+  useMutation: () => {
+    const fn = vi.fn();
+    return Object.assign(fn, { withOptimisticUpdate: () => fn });
+  },
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../src/lib/quick-add-context", () => ({ useQuickAdd: () => ({ open: vi.fn() }) }));

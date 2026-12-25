@@ -11,12 +11,15 @@ import type { FileDoc, ModuleItemDoc, ModuleWithItems } from "../src/components/
 import { useToday } from "../src/lib/hooks";
 import { setDisplayTimeZone } from "../src/lib/time-zone";
 
-const store = vi.hoisted(() => ({
-  results: {} as Record<string, unknown>,
-  listeners: new Set<() => void>(),
-  rendered: [] as string[],
-  markSeen: vi.fn(async () => null),
-}));
+const store = vi.hoisted(() => {
+  const markSeen = Object.assign(vi.fn(async () => null), { withOptimisticUpdate: () => markSeen });
+  return {
+    results: {} as Record<string, unknown>,
+    listeners: new Set<() => void>(),
+    rendered: [] as string[],
+    markSeen,
+  };
+});
 const subscribe = (listener: () => void) => {
   store.listeners.add(listener);
   return () => store.listeners.delete(listener);

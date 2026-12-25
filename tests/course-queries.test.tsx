@@ -23,18 +23,21 @@ vi.hoisted(() => {
     media, matches: false, addEventListener: () => {}, removeEventListener: () => {},
   })) as unknown as typeof window.matchMedia;
 });
-vi.mock("convex/react", async (original) => ({
-  ...(await original<typeof import("convex/react")>()),
-  useConvex: () => backend.client,
-  useMutation: () => async () => null,
-  useAction: () => async () => null,
-  useQuery: (query: FunctionReference<"query">, args?: unknown) => {
-    if (args === "skip") return undefined;
-    const name = getFunctionName(query);
-    backend.asked.add(name);
-    return backend.answers[name];
-  },
-}));
+vi.mock("convex/react", async (original) => {
+  const noopMutation = Object.assign(async () => null, { withOptimisticUpdate: () => noopMutation });
+  return {
+    ...(await original<typeof import("convex/react")>()),
+    useConvex: () => backend.client,
+    useMutation: () => noopMutation,
+    useAction: () => async () => null,
+    useQuery: (query: FunctionReference<"query">, args?: unknown) => {
+      if (args === "skip") return undefined;
+      const name = getFunctionName(query);
+      backend.asked.add(name);
+      return backend.answers[name];
+    },
+  };
+});
 vi.mock("@clerk/clerk-react", () => ({
   useAuth: () => ({}), useClerk: () => ({}), useUser: () => ({ user: null }),
 }));
