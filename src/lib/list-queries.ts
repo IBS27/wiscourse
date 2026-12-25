@@ -2,12 +2,15 @@ import { useSharedClock } from "./clock";
 import { useStableQuery } from "./convex-query";
 import { api } from "../../convex/_generated/api";
 
-// Sliding list windows span 7–150 days; real data updates arrive immediately
-// via Convex reactivity, so a 15-minute clock bucket avoids tearing down and
-// re-executing list subscriptions every 60 seconds while still expiring old
-// tail items promptly. `useStableQuery` keeps previous data visible across
-// bucket transitions so skeletons never flash.
-const LIST_BUCKET_MS = 15 * 60_000;
+// The server uses the `now` arg only for trailing window cutoffs measured in
+// days (todos: -30 d / +120 d; inbox: 7-35 d), and real data changes arrive
+// immediately via Convex reactivity. Overdue/today logic runs on the client
+// from `useNow`, not from this value. So a 6-hour floor-aligned bucket only
+// delays tail items entering or leaving a window by up to 6 hours, and each
+// open tab re-subscribes both app-wide lists 4 times a day instead of 96.
+// `useStableQuery` keeps previous data visible across bucket transitions so
+// skeletons never flash.
+const LIST_BUCKET_MS = 6 * 60 * 60_000;
 
 export function useListTime() {
   return useSharedClock(LIST_BUCKET_MS);
