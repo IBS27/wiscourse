@@ -18,6 +18,7 @@ import { AgendaItem } from "@/components/agenda/agenda-item";
 import { buildAgenda, isDone } from "@/lib/agenda";
 import { courseLabel, courseStyle, useCourses, useNow, useToday } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
+import { useFirstSyncing } from "@/lib/sync-info";
 
 export const Route = createFileRoute("/tasks")({
   component: Tasks,
@@ -47,6 +48,7 @@ function Tasks() {
   const { loading, current, visible, filterable, color } = useCourses();
   const today = useToday();
   const now = useNow();
+  const firstSyncing = useFirstSyncing();
   const quickAdd = useQuickAdd();
   const [view, setView] = useState<View>("open");
   const [source, setSource] = useState<Source>("all");
@@ -158,7 +160,7 @@ function Tasks() {
               {view === "done" ? <CircleCheck className="size-[18px]" /> : <Inbox className="size-[18px]" />}
             </span>
             <span className="text-[14px] font-medium text-ink-2">
-              {view === "done" ? "Nothing done yet" : view === "undated" ? "No undated tasks" : "All clear"}
+              {view === "done" ? "Nothing done yet" : view === "undated" ? "No undated tasks" : firstSyncing ? "Still syncing from Canvas" : "All clear"}
             </span>
             <span className="text-[12.5px] leading-[1.5] text-ink-3">
               Press <Kbd>N</Kbd> to add a task.

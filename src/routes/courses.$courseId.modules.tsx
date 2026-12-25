@@ -11,6 +11,7 @@ import { COURSE_CONTENT } from "@/components/course/content-width";
 import { dayKeyOf } from "@/lib/dates";
 import { courseColorVar, courseStyle, useCourses, useToday } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
+import { useFirstSyncing } from "@/lib/sync-info";
 
 export const Route = createFileRoute("/courses/$courseId/modules")({
   component: CourseModules,
@@ -92,11 +93,12 @@ function useHashFocus(modules: ModuleWithItems[] | undefined): number | undefine
 }
 
 function EmptyModules({ courseId }: { courseId: string }) {
+  const firstSyncing = useFirstSyncing();
   return (
     <div className="flex flex-col items-center justify-center gap-2 px-6 py-20 text-center">
       <Layers className="size-5 text-ink-3" aria-hidden />
-      <p className="text-[13px] text-ink-2">This course has no modules.</p>
-      <p className="mb-2 text-[12.5px] text-ink-3">Its material may live in Files instead.</p>
+      <p className="text-[13px] text-ink-2">{firstSyncing ? "Still syncing this course from Canvas…" : "This course has no modules."}</p>
+      {!firstSyncing && <p className="mb-2 text-[12.5px] text-ink-3">Its material may live in Files instead.</p>}
       <Link
         to="/courses/$courseId/files"
         params={{ courseId }}

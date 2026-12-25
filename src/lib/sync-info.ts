@@ -47,6 +47,12 @@ export function useSyncInfo(): SyncInfo | undefined {
   return useMemo(() => toSyncInfo(status), [status]);
 }
 
+/** The first sync is still running, so missing content may just not be here yet. */
+export function useFirstSyncing(): boolean {
+  const info = useSyncInfo();
+  return info?.firstSync === true && info.syncing;
+}
+
 /**
  * Background sync has stopped reporting without an error: the scheduler or
  * queue is stuck, or polling is switched off. The allowed gap follows the

@@ -402,7 +402,8 @@ export const upsertAssignments = internalMutation({
     // rows Canvas no longer returns (deleted or unpublished) can go.
     prune: v.optional(v.boolean()),
     // The second write of a first sync: a submission the assignment list left
-    // out is old news, not something the student just handed in.
+    // out is old news, not something the student just handed in. One that
+    // changed since the first write is.
     skipAutoDone: v.optional(v.boolean()),
   },
   returns: v.null(),
@@ -418,7 +419,7 @@ export const upsertAssignments = internalMutation({
       args.userId,
       rows,
       async (existing, row) => {
-        if (args.skipAutoDone !== true) {
+        if (args.skipAutoDone !== true || existing?.submission !== undefined) {
           await markDoneIfNewlySubmitted(
             ctx,
             args.userId,
