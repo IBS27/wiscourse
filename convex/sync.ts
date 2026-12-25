@@ -18,7 +18,7 @@
 // 1 syllabus (UW's list endpoint never inlines it), 5 metadata, and content
 // sync adds a front-page request, missing page bodies, and linked resources
 // omitted from listings, plus 1 per oversized module). A completed course costs 1 assignment
-// call. A delta costs 4 per active course. Per user, add 2 course lists and
+// call, weekly instead of nightly once it has been over for a month. A delta costs 4 per active course. Per user, add 2 course lists and
 // one calendar call on full sync or one announcements call per 10 active
 // courses on delta.
 //
@@ -150,6 +150,7 @@ export const dispatchFullSync = internalMutation({
         // Self-healing: an account missing from the tripwire queue rejoins it.
         await ensureSyncSchedule(ctx, credential.userId, { dueAt });
         await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, {
+          nightly: true,
           userId: credential.userId,
         });
       }),
@@ -280,7 +281,9 @@ export const tripwireUser = internalAction({
 });
 
 export const fullSyncUser = internalAction({
-  args: { userId: v.string() },
+  // `nightly` lets the run skip long-finished courses (`skipsNightly`).
+  // Connecting an account and "Sync now" always fetch everything.
+  args: { userId: v.string(), nightly: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, args) => {
     const lease = await ctx.runMutation(internal.syncStore.claimSync, { userId: args.userId, full: true });
@@ -289,7 +292,7 @@ export const fullSyncUser = internalAction({
     try {
       const session = await getCanvasClient(ctx, args.userId);
       credential = session.identity;
-      await runFullSync(ctx, args.userId, session);
+      await runFullSync(ctx, args.userId, session, { nightly: args.nightly === true });
       await ctx.runMutation(internal.courseInterpretations.refreshEnabled, { userId: args.userId });
     } catch (error) {
       await handleSyncError(ctx, args.userId, error, credential);
@@ -303,10 +306,30 @@ export const fullSyncUser = internalAction({
 // ---------------------------------------------------------------------------
 // Sync implementations
 
+const FINISHED_AFTER_MS = 30 * DAY_MS;
+const FINISHED_REFRESH_DAYS = 7;
+
+/**
+ * Whether tonight's sync can leave a completed course's assignments as they
+ * are. Once a course has been over for a month its grades have settled, so
+ * its assignments are refetched one night a week, spread across courses by
+ * id. A course we may not have stored yet, or with no known end, never skips.
+ */
+export function skipsNightly(
+  course: { id: number; endAt: number | undefined; synced: boolean },
+  now: number,
+): boolean {
+  if (!course.synced || course.endAt === undefined) return false;
+  if (now - course.endAt < FINISHED_AFTER_MS) return false;
+  const day = Math.floor(now / DAY_MS);
+  return (course.id + day) % FINISHED_REFRESH_DAYS !== 0;
+}
+
 async function runFullSync(
   ctx: ActionCtx,
   userId: string,
   session: CanvasSession,
+  opts: { nightly: boolean },
 ): Promise<void> {
   const { client } = session;
 
@@ -355,7 +378,18 @@ async function runFullSync(
     prune: true,
   });
 
-  for (const course of [...activeCourses, ...completedCourses]) {
+  const synced = new Set<number>(
+    opts.nightly
+      ? await ctx.runQuery(internal.syncStore.fullySyncedCourseIds, { userId })
+      : [],
+  );
+  const now = Date.now();
+  const dueCompleted = completedCourses.filter((course) => {
+    const endAt = toMillis(course.end_at) ?? toMillis(course.term?.end_at);
+    return !skipsNightly({ id: course.id, endAt, synced: synced.has(course.id) }, now);
+  });
+
+  for (const course of [...activeCourses, ...dueCompleted]) {
     const active = activeIds.has(course.id);
     const assignments = await tolerateDisabledTab<CanvasAssignment[] | undefined>(
       () =>

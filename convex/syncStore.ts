@@ -131,6 +131,31 @@ export const getCourseCanvasIds = internalQuery({
   },
 });
 
+/**
+ * Courses stored before the last full sync finished, so that sync covered
+ * their assignments. One added by a sync that then failed is not included.
+ */
+export const fullySyncedCourseIds = internalQuery({
+  args: { userId: v.string() },
+  returns: v.array(v.number()),
+  handler: async (ctx, args) => {
+    const state = await ctx.db
+      .query("syncState")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .unique();
+    const lastFullSyncAt = state?.lastFullSyncAt;
+    if (lastFullSyncAt === undefined) return [];
+    const compact = await compactListsEnabled(ctx);
+    const courses = await ctx.db
+      .query(compact ? "courseSummaries" : "courses")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .collect();
+    return courses
+      .filter((course) => course._creationTime < lastFullSyncAt)
+      .map((course) => course.canvasId);
+  },
+});
+
 export const listActiveUserIds = internalQuery({
   args: {},
   returns: v.array(v.string()),
