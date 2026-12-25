@@ -8,6 +8,8 @@ into Convex in the background; the UI reads only from Convex. Full context:
 
 - `bun run typecheck` — TypeScript (app + convex/)
 - `bun run lint` — ESLint
+- `bun run check` — typecheck, lint and test at the same time; prints only
+  what failed. Run this instead of chaining the three.
 
 ## Stack
 
