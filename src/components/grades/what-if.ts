@@ -7,7 +7,7 @@
  * inherit each other's hypotheticals.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
 
 function storageKey(userId: string | null | undefined, courseCanvasId: number): string {
@@ -91,19 +91,11 @@ export function useWhatIf(courseCanvasId: number, known?: ReadonlySet<number>): 
     };
   }, [key]);
 
-  // `set` reads the edits through a ref so it stays the same function on every
-  // keystroke; the memoized gradebook rows hold it.
-  const latest = useRef<ReadonlyMap<number, number>>(edits);
-  useLayoutEffect(() => {
-    latest.current = edits;
-  }, [edits]);
-
   const set = useCallback(
     (assignmentCanvasId: number, score: number | undefined) => {
-      const next = new Map(latest.current);
+      const next = new Map(edits);
       if (score === undefined) next.delete(assignmentCanvasId);
       else next.set(assignmentCanvasId, score);
-      latest.current = next;
       setStored(next);
       pendingWrite.current = next;
       if (persistTimer.current !== undefined) clearTimeout(persistTimer.current);
@@ -115,7 +107,7 @@ export function useWhatIf(courseCanvasId: number, known?: ReadonlySet<number>): 
         }
       }, 250);
     },
-    [key],
+    [edits, key],
   );
 
   const reset = useCallback(() => {
@@ -125,7 +117,6 @@ export function useWhatIf(courseCanvasId: number, known?: ReadonlySet<number>): 
     }
     pendingWrite.current = null;
     write(key, new Map());
-    latest.current = new Map();
     setStored(new Map());
     setVersion((n) => n + 1);
   }, [key]);

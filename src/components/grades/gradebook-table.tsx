@@ -63,13 +63,16 @@ export function GradebookTable({
   // Canvas only sends medians for some courses; an all-empty column is noise.
   const hasMedian = summary.groups.some((g) => g.rows.some((r) => r.row.median !== undefined));
   const row = cn(ROW, hasMedian ? COLS_MEDIAN : COLS_PLAIN);
-  // `seen.mark` is a new function whenever the seen list changes; rows get
-  // one that never changes and calls the current one.
-  const latestMark = useRef(seen.mark);
+  // Both callbacks are new functions after every edit or seen mark. Rows get
+  // ones that never change and call the last rendered version, as an inline
+  // handler would.
+  const setScore = whatIf?.set;
+  const latest = useRef({ setScore, markSeen: seen.mark });
   useLayoutEffect(() => {
-    latestMark.current = seen.mark;
-  }, [seen.mark]);
-  const markSeen = useCallback<Seen["mark"]>((id, version) => latestMark.current(id, version), []);
+    latest.current = { setScore, markSeen: seen.mark };
+  }, [setScore, seen.mark]);
+  const setEdit = useCallback<WhatIf["set"]>((id, score) => latest.current.setScore?.(id, score), []);
+  const markSeen = useCallback<Seen["mark"]>((id, version) => latest.current.markSeen(id, version), []);
   return (
     <div role="table" aria-label="Grades">
       <div
@@ -101,6 +104,7 @@ export function GradebookTable({
           row={row}
           median={hasMedian}
           whatIf={whatIf}
+          setEdit={setEdit}
           markSeen={markSeen}
         />
       ))}
@@ -140,6 +144,7 @@ function GroupSection({
   row,
   median,
   whatIf,
+  setEdit,
   markSeen,
 }: {
   group: GroupResult;
@@ -148,6 +153,7 @@ function GroupSection({
   row: string;
   median: boolean;
   whatIf?: WhatIf;
+  setEdit: WhatIf["set"];
   markSeen: Seen["mark"];
 }) {
   const weight = weightLabel(group.weight);
@@ -205,7 +211,7 @@ function GroupSection({
           median={median}
           edit={whatIf?.edits.get(result.row.canvasId)}
           version={whatIf?.version}
-          setEdit={whatIf?.set}
+          setEdit={whatIf === undefined ? undefined : setEdit}
           markSeen={markSeen}
         />
       ))}
