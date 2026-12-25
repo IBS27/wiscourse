@@ -157,17 +157,14 @@ async function syncModules(
   }
 
   // Always the complete module set, so pruning is safe on delta syncs too.
-  await ctx.runMutation(internal.storeContent.upsertModules, {
+  // Items are only complete when Canvas denied none of the listings.
+  await ctx.runMutation(internal.storeContent.upsertModulesWithItems, {
     userId,
     courseCanvasId,
-    rows: moduleRows,
-    prune: true,
-  });
-  await ctx.runMutation(internal.storeContent.upsertModuleItems, {
-    userId,
-    courseCanvasId,
-    rows: itemRows,
-    prune: completeItems,
+    modules: moduleRows,
+    items: itemRows,
+    pruneModules: true,
+    pruneItems: completeItems,
   });
   return itemRows;
 }
