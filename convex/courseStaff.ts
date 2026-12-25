@@ -4,6 +4,7 @@ import { patchManifestRow } from "./lib/syncManifest";
 import { getCanvasClient } from "./credentials";
 import { courseInstructors } from "./sync";
 import { v } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import {
   internalQuery,
   internalMutation,
@@ -13,6 +14,23 @@ import { internal } from "./_generated/api";
 import { courseText } from "./lib/courseSource";
 import { identifyInstructors } from "./lib/instructorEvidence";
 import schema, { instructorFields } from "./schema";
+
+/** Marks a cursor that lists the page ids still to read, rather than a scan position. */
+const PAGE_IDS = "pages:";
+/** Documents are at most 1 MiB, so a batch stays well inside the 16 MiB read limit. */
+const PAGE_BATCH = 8;
+
+function mayNameStaff(p: Omit<Doc<"pages">, "_id" | "_creationTime" | "body" | "syncedAt">) {
+  return (
+    p.published &&
+    !p.lockedForUser &&
+    !p.contentUnavailable &&
+    (p.isFrontPage ||
+      /syllabus|contact|instructor|course.information|teaching/i.test(p.title + " " + p.url))
+  );
+}
+
+/** Text of the pages that may name the course staff, in creation order. */
 export const sources = internalQuery({
   args: {
     userId: v.string(),
@@ -25,6 +43,54 @@ export const sources = internalQuery({
     done: v.boolean(),
   }),
   handler: async (ctx, args) => {
+    let pageIds = args.cursor?.startsWith(PAGE_IDS)
+      ? args.cursor.slice(PAGE_IDS.length).split(",")
+      : null;
+    if (args.cursor === null) {
+      const hubMeta = await ctx.db
+        .query("courseHubMeta")
+        .withIndex("by_user_course", (q) =>
+          q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId),
+        )
+        .unique();
+      if (hubMeta?.pageSummariesReady === true) {
+        const summaries = await ctx.db
+          .query("pageSummaries")
+          .withIndex("by_user_course", (q) =>
+            q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId),
+          )
+          .collect();
+        pageIds = summaries
+          .filter(mayNameStaff)
+          .sort((a, b) => a.sourceCreatedAt - b.sourceCreatedAt)
+          .map((summary) => summary.sourceId);
+      }
+    }
+    if (pageIds !== null) {
+      const pages = await Promise.all(
+        pageIds.slice(0, PAGE_BATCH).map((pageId) => {
+          const id = ctx.db.normalizeId("pages", pageId);
+          return id && ctx.db.get(id);
+        }),
+      );
+      const rest = pageIds.slice(PAGE_BATCH);
+      return {
+        text: pages
+          // A page can change or go away between batches.
+          .filter((p) => p !== null)
+          .filter(
+            (p) =>
+              p.userId === args.userId &&
+              p.courseCanvasId === args.courseCanvasId &&
+              mayNameStaff(p),
+          )
+          .map((p) => courseText(p.body ?? "", args.courseCanvasId))
+          .join("\n"),
+        cursor: PAGE_IDS + rest.join(","),
+        done: rest.length === 0,
+      };
+    }
+    // Courses without complete summaries still read every page.
     const page = await ctx.db
       .query("pages")
       .withIndex("by_user_course", (q) =>
@@ -37,16 +103,7 @@ export const sources = internalQuery({
       });
     return {
       text: page.page
-        .filter(
-          (p) =>
-            p.published &&
-            !p.lockedForUser &&
-            !p.contentUnavailable &&
-            (p.isFrontPage ||
-              /syllabus|contact|instructor|course.information|teaching/i.test(
-                p.title + " " + p.url,
-              )),
-        )
+        .filter(mayNameStaff)
         .map((p) => courseText(p.body ?? "", args.courseCanvasId))
         .join("\n"),
       cursor: page.continueCursor,
