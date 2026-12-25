@@ -82,6 +82,8 @@ and the fallback needed for direct links to client-side routes.
    Scope both variables to **Production**.
 4. Deploy the production branch. The build command supplies `VITE_CONVEX_URL`
    automatically; do not copy `CONVEX_DEPLOYMENT` from `.env.local` into Vercel.
+   It passes `--typecheck=disable` to Convex because `bun run build` has already
+   type checked `convex/`; a type error there still stops the deploy.
 5. Verify sign-in, connecting Canvas, sync completion, and refreshing a course URL.
 
 For branch previews, configure a separate Convex preview deploy key scoped to
