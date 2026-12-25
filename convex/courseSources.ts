@@ -295,6 +295,35 @@ async function isCached(ctx: QueryCtx, userId: string, courseCanvasId: number, f
   return cached?.fingerprint === fingerprint;
 }
 
+type SyllabusCandidate = Pick<
+  Doc<"files">,
+  "canvasId" | "url" | "contentType" | "hidden" | "lockedForUser" | "size" | "displayName"
+>;
+
+/** The readable syllabus PDFs among `files` whose text isn't extracted yet. */
+export async function pendingSyllabi(
+  ctx: QueryCtx,
+  userId: string,
+  courseCanvasId: number,
+  files: ReadonlyArray<SyllabusCandidate>,
+) {
+  const pending = [];
+  for (const f of files) {
+    if (
+      f.contentType !== "application/pdf" ||
+      f.hidden ||
+      f.lockedForUser ||
+      f.size > MAX_PDF_BYTES ||
+      !SYLLABUS_FILE.test(f.displayName)
+    )
+      continue;
+    const fingerprint = sourceFingerprint("files", f)!;
+    if (await isCached(ctx, userId, courseCanvasId, f.canvasId, fingerprint)) continue;
+    pending.push({ canvasId: f.canvasId, url: f.url, fingerprint });
+  }
+  return pending;
+}
+
 /** Readable syllabus PDFs in a course whose text isn't extracted yet. */
 export const pendingSyllabusFiles = internalQuery({
   args: { userId: v.string(), courseCanvasId: v.number() },
@@ -304,20 +333,6 @@ export const pendingSyllabusFiles = internalQuery({
       .query("files")
       .withIndex("by_user_course", (q) => q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId))
       .collect();
-    const pending = [];
-    for (const f of files) {
-      if (
-        f.contentType !== "application/pdf" ||
-        f.hidden ||
-        f.lockedForUser ||
-        f.size > MAX_PDF_BYTES ||
-        !SYLLABUS_FILE.test(f.displayName)
-      )
-        continue;
-      const fingerprint = sourceFingerprint("files", f)!;
-      if (await isCached(ctx, args.userId, args.courseCanvasId, f.canvasId, fingerprint)) continue;
-      pending.push({ canvasId: f.canvasId, url: f.url, fingerprint });
-    }
-    return pending;
+    return await pendingSyllabi(ctx, args.userId, args.courseCanvasId, files);
   },
 });

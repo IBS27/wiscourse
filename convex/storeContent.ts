@@ -9,6 +9,8 @@
 import { touchInterpretation } from "./lib/interpretationRevision";
 import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { pendingSyllabi } from "./courseSources";
 import { completionRequirement, moduleItemType, moduleState } from "./schema";
 import { removeSearchEntry, updateSearchEntry } from "./lib/searchEntries";
 import { upsertByCanvasId } from "./lib/upsert";
@@ -210,6 +212,16 @@ export const upsertFiles = internalMutation({
     });
     if (res.changedCount > 0 || res.deleted.length > 0) {
       await rebuildCourseHubMeta(ctx, args.userId, args.courseCanvasId);
+    }
+    // PDF text extraction is a Node action: start it only when one of the
+    // files just synced is a syllabus whose text isn't cached. Decided from
+    // the incoming rows so an unchanged replay still reads no file documents.
+    const pending = await pendingSyllabi(ctx, args.userId, args.courseCanvasId, rows);
+    if (pending.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.courseDocuments.extractSyllabi, {
+        userId: args.userId,
+        courseCanvasId: args.courseCanvasId,
+      });
     }
     return null;
   },
