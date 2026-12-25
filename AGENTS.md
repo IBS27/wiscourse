@@ -6,6 +6,8 @@ into Convex in the background; the UI reads only from Convex. Full context:
 
 ## Commands
 
+- `bun run check` — typecheck, lint and tests at once; use this instead of
+  running the three in sequence
 - `bun run typecheck` — TypeScript (app + convex/)
 - `bun run lint` — ESLint
 
