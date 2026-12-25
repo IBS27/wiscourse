@@ -178,8 +178,7 @@ export const setSyncStatus = internalMutation({
 export const recordSyncResult = internalMutation({
   args: {
     userId: v.string(),
-    kind: v.union(v.literal("tripwire"), v.literal("delta"), v.literal("full")),
-    tripwireSnapshot: v.optional(v.string()),
+    kind: v.union(v.literal("delta"), v.literal("full")),
     rateLimitRemaining: v.optional(v.number()),
   },
   returns: v.null(),
@@ -194,14 +193,10 @@ export const recordSyncResult = internalMutation({
       lastError: undefined,
       rateLimitRemaining: args.rateLimitRemaining,
     };
-    if (args.kind === "tripwire") patch.lastTripwireAt = now;
     if (args.kind === "delta") patch.lastDeltaSyncAt = now;
     if (args.kind === "full") {
       patch.lastFullSyncAt = now;
       patch.lastDeltaSyncAt = now;
-    }
-    if (args.tripwireSnapshot !== undefined) {
-      patch.tripwireSnapshot = args.tripwireSnapshot;
     }
     if (state) {
       await ctx.db.patch(state._id, patch);
@@ -213,6 +208,40 @@ export const recordSyncResult = internalMutation({
       });
     }
     return null;
+  },
+});
+
+/**
+ * Records a tripwire probe and returns whether its snapshot changed. When it
+ * did not, the probe is over and the lease ends in the same transaction.
+ * When it did, the caller keeps the lease for the delta sync that follows.
+ * Probes run every two minutes per active user, so each saved call counts.
+ */
+export const finishTripwire = internalMutation({
+  args: {
+    userId: v.string(),
+    lease: v.number(),
+    snapshot: v.string(),
+    rateLimitRemaining: v.optional(v.number()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const state = await ctx.db
+      .query("syncState")
+      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .unique();
+    const changed = args.snapshot !== state?.tripwireSnapshot;
+    const patch = {
+      status: state?.syncLeaseStartedAt === undefined ? ("idle" as const) : ("syncing" as const),
+      lastError: undefined,
+      rateLimitRemaining: args.rateLimitRemaining,
+      lastTripwireAt: Date.now(),
+      tripwireSnapshot: args.snapshot,
+    };
+    if (state) await ctx.db.patch(state._id, patch);
+    else await ctx.db.insert("syncState", { userId: args.userId, ...patch });
+    if (!changed) await releaseCanvasLease(ctx, args.userId, args.lease);
+    return changed;
   },
 });
 
