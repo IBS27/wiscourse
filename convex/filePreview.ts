@@ -91,20 +91,36 @@ export const pdf = action({
   },
 });
 
+/**
+ * Text of the PDFs that may name a course's staff. Stores what it extracts, so
+ * a course whose staff cannot be identified does not download and parse the
+ * same files again on every nightly sync.
+ */
 export const staffText = internalAction({
   args: { userId: v.string(), courseCanvasId: v.number() },
   returns: v.string(),
   handler: async (ctx, args): Promise<string> => {
-    const urls: string[] = await ctx.runQuery(
-      internal.courseStaff.documents,
-      args,
-    );
+    const documents: Array<{
+      canvasId: number;
+      url: string;
+      fingerprint: string;
+      text: string | null;
+    }> = await ctx.runQuery(internal.courseStaff.documents, args);
     const parts: string[] = [];
-    for (const url of urls) {
+    for (const file of documents) {
+      if (file.text !== null) {
+        parts.push(file.text);
+        continue;
+      }
       try {
-        parts.push(
-          (await readCoursePdf(url, AbortSignal.timeout(30_000))).text,
-        );
+        const document = await readCoursePdf(file.url, AbortSignal.timeout(30_000));
+        parts.push(document.text);
+        await ctx.runMutation(internal.courseSources.storeDocument, {
+          ...args,
+          fileCanvasId: file.canvasId,
+          fingerprint: file.fingerprint,
+          ...document,
+        });
       } catch {
         /* Unreadable sources cannot establish instructor identity. */
       }

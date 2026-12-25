@@ -10,7 +10,7 @@ import {
   internalAction,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { courseText } from "./lib/courseSource";
+import { courseText, sourceFingerprint } from "./lib/courseSource";
 import { identifyInstructors } from "./lib/instructorEvidence";
 import schema, { instructorFields } from "./schema";
 export const sources = internalQuery({
@@ -143,9 +143,17 @@ export const cachedDocumentsText = internalQuery({
   },
 });
 
+/** PDFs that may name the course staff, with their text when it is already extracted. */
 export const documents = internalQuery({
   args: { userId: v.string(), courseCanvasId: v.number() },
-  returns: v.array(v.string()),
+  returns: v.array(
+    v.object({
+      canvasId: v.number(),
+      url: v.string(),
+      fingerprint: v.string(),
+      text: v.union(v.string(), v.null()),
+    }),
+  ),
   handler: async (ctx, args) => {
     const files = await ctx.db
       .query("files")
@@ -153,7 +161,7 @@ export const documents = internalQuery({
         q.eq("userId", args.userId).eq("courseCanvasId", args.courseCanvasId),
       )
       .take(1000);
-    return files
+    const candidates = files
       .filter(
         (f) =>
           !f.lockedForUser &&
@@ -161,8 +169,27 @@ export const documents = internalQuery({
           f.contentType === "application/pdf" &&
           /syllabus|course.*info/i.test(f.displayName),
       )
-      .slice(0, 3)
-      .map((f) => f.url);
+      .slice(0, 3);
+    return await Promise.all(
+      candidates.map(async (f) => {
+        const fingerprint = sourceFingerprint("files", f)!;
+        const cached = await ctx.db
+          .query("courseDocuments")
+          .withIndex("by_user_course_file", (q) =>
+            q
+              .eq("userId", args.userId)
+              .eq("courseCanvasId", args.courseCanvasId)
+              .eq("fileCanvasId", f.canvasId),
+          )
+          .unique();
+        return {
+          canvasId: f.canvasId,
+          url: f.url,
+          fingerprint,
+          text: cached?.fingerprint === fingerprint ? cached.text : null,
+        };
+      }),
+    );
   },
 });
 
