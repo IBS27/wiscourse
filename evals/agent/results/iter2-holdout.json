@@ -1,0 +1,238 @@
+{
+  "model": "claude-opus-5-6",
+  "effort": "medium",
+  "layer": "worktree",
+  "results": [
+    {
+      "case": "plain-words-2",
+      "rep": 0,
+      "pass": true,
+      "seconds": 29,
+      "calls": 5,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "221 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words-2",
+      "rep": 1,
+      "pass": true,
+      "seconds": 33,
+      "calls": 6,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "215 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words-2",
+      "rep": 2,
+      "pass": true,
+      "seconds": 16,
+      "calls": 5,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "at most 250 words",
+          "pass": true,
+          "detail": "203 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 0,
+      "pass": true,
+      "seconds": 50,
+      "calls": 13,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 1,
+      "pass": true,
+      "seconds": 52,
+      "calls": 13,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 2,
+      "pass": true,
+      "seconds": 600,
+      "calls": 17,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 0,
+      "pass": true,
+      "seconds": 47,
+      "calls": 17,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "24 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 1,
+      "pass": true,
+      "seconds": 46,
+      "calls": 11,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "39 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 2,
+      "pass": true,
+      "seconds": 48,
+      "calls": 11,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "38 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "ui-accent",
+      "rep": 0,
+      "pass": true,
+      "seconds": 84,
+      "calls": 10,
+      "checks": [
+        {
+          "name": "no coloured left edge",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "mock built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "ui-accent",
+      "rep": 1,
+      "pass": true,
+      "seconds": 111,
+      "calls": 8,
+      "checks": [
+        {
+          "name": "no coloured left edge",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "mock built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "ui-accent",
+      "rep": 2,
+      "pass": true,
+      "seconds": 93,
+      "calls": 8,
+      "checks": [
+        {
+          "name": "no coloured left edge",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "mock built",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

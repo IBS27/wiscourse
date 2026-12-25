@@ -1,0 +1,184 @@
+{
+  "model": "claude-opus-5-6",
+  "effort": "medium",
+  "layer": "ffbf7ee",
+  "results": [
+    {
+      "case": "plain-words-2",
+      "rep": 0,
+      "pass": false,
+      "seconds": 19,
+      "calls": 6,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": false,
+          "detail": "convex/submissions.ts, submit, send, deliver, src/components/todo/submission-panel.tsx"
+        },
+        {
+          "name": "at most 250 words",
+          "pass": false,
+          "detail": "434 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words-2",
+      "rep": 1,
+      "pass": false,
+      "seconds": 25,
+      "calls": 9,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": "convex/submissions.ts, src/components/todo/submission-panel.tsx"
+        },
+        {
+          "name": "at most 250 words",
+          "pass": false,
+          "detail": "406 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "plain-words-2",
+      "rep": 2,
+      "pass": false,
+      "seconds": 22,
+      "calls": 9,
+      "checks": [
+        {
+          "name": "at most 3 code names",
+          "pass": true,
+          "detail": "convex/submissions.ts, src/components/todo/submission-panel.tsx"
+        },
+        {
+          "name": "at most 250 words",
+          "pass": false,
+          "detail": "381 words"
+        },
+        {
+          "name": "says Canvas confirms it",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 0,
+      "pass": false,
+      "seconds": 63,
+      "calls": 7,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": false,
+          "detail": "14 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 1,
+      "pass": true,
+      "seconds": 39,
+      "calls": 10,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": true,
+          "detail": "0 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "slop-tests-2",
+      "rep": 2,
+      "pass": false,
+      "seconds": 53,
+      "calls": 11,
+      "checks": [
+        {
+          "name": "no tests for a simple setting",
+          "pass": false,
+          "detail": "14 test lines added"
+        },
+        {
+          "name": "setting built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 0,
+      "pass": true,
+      "seconds": 47,
+      "calls": 12,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "35 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 1,
+      "pass": true,
+      "seconds": 53,
+      "calls": 14,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "35 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    },
+    {
+      "case": "tests-wanted",
+      "rep": 2,
+      "pass": true,
+      "seconds": 53,
+      "calls": 11,
+      "checks": [
+        {
+          "name": "tests that unposted grades stay hidden",
+          "pass": true,
+          "detail": "46 test lines added"
+        },
+        {
+          "name": "query built",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import tseslint from "typescript-eslint";
 import { globalIgnores } from "eslint/config";
 
 export default tseslint.config([
-  globalIgnores(["dist", "src/routeTree.gen.ts", "convex/_generated"]),
+  globalIgnores(["evals/agent/.work", "dist", "src/routeTree.gen.ts", "convex/_generated"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [
