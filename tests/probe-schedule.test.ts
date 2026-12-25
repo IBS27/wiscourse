@@ -123,3 +123,65 @@ it("respects the background sync kill switch", async () => {
   await settle();
   expect(probes).not.toHaveBeenCalled();
 });
+
+/** Adds another connected user, active in the app and already due for a probe. */
+async function addDueActiveUser(t: Awaited<ReturnType<typeof setup>>["t"], other: string, dueAt: number) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("canvasCredentials", {
+      userId: other, instance: "canvas.wisc.edu", kind: "manual", accessTokenEncrypted: "x", status: "active",
+    });
+    await ctx.db.insert("syncSchedule", {
+      userId: other, dueAt, activeUntil: now + ACTIVE_WINDOW_MS, lastDispatchedAt: dueAt - MINUTE_MS,
+    });
+  });
+  return () =>
+    t.run((ctx) => ctx.db.query("syncSchedule").withIndex("by_user", (q) => q.eq("userId", other)).unique());
+}
+
+it("probes only the returning user, leaving another due user to the cron", async () => {
+  const { t, student, probes, settle } = await setup(idle);
+  // Due 30 s ago: the whole dispatcher would probe this user too.
+  const other = await addDueActiveUser(t, "other", now - 30_000);
+  const before = await other();
+  await student.mutation(api.syncSchedule.heartbeat, {});
+  await settle();
+  expect(probes.mock.calls.map((call) => call[2])).toEqual([{ userId }]);
+  expect(await other()).toEqual(before);
+  // The cron still picks the other user up on its own tick.
+  await t.mutation(internal.sync.dispatchTripwire, {});
+  expect(probes.mock.calls.map((call) => call[2])).toEqual([{ userId }, { userId: "other" }]);
+});
+
+it("keeps an active user at one probe per cron tick while other users return", async () => {
+  // Cron ticks at 0, 2 and 4 min; two other users return from idle at 1.2
+  // and 2.5 min. The active user is probed by the three ticks only. When the
+  // kick ran the whole dispatcher, the 1.2 and 2.5 min kicks probed them too
+  // and pushed the 2 min tick's probe out: four probes, off the cron's phase.
+  const { t, probes, settle } = await setup({
+    dueAt: now, activeUntil: now + 2 * ACTIVE_WINDOW_MS, lastDispatchedAt: now - 2 * MINUTE_MS,
+  });
+  for (const returning of ["back1", "back2"]) {
+    await t.run(async (ctx) => {
+      await ctx.db.insert("canvasCredentials", {
+        userId: returning, instance: "canvas.wisc.edu", kind: "manual", accessTokenEncrypted: "x", status: "active",
+      });
+      await ctx.db.insert("syncSchedule", { userId: returning, ...idle });
+    });
+  }
+  const cron = () => t.mutation(internal.sync.dispatchTripwire, {});
+  const comeBack = async (who: string) => {
+    await t.withIdentity({ subject: who }).mutation(api.syncSchedule.heartbeat, {});
+    await settle();
+  };
+  await cron();
+  vi.setSystemTime(now + 1.2 * MINUTE_MS);
+  await comeBack("back1");
+  vi.setSystemTime(now + 2 * MINUTE_MS);
+  await cron();
+  vi.setSystemTime(now + 2.5 * MINUTE_MS);
+  await comeBack("back2");
+  vi.setSystemTime(now + 4 * MINUTE_MS);
+  await cron();
+  const probed = (who: string) => probes.mock.calls.filter((call) => (call[2] as { userId: string }).userId === who).length;
+  expect(probed(userId)).toBe(3);
+});

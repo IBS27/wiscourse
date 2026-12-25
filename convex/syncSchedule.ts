@@ -42,15 +42,18 @@ export async function removeSyncSchedule(ctx: MutationCtx, userId: string): Prom
 }
 
 /**
- * Runs the dispatcher now instead of on the next cron tick, up to
- * DISPATCH_TICK_MS away. It probes only rows that are due and moves their
- * `dueAt` on in the same transaction, so a cron tick landing with it finds
- * nothing left to probe. An off-cycle dispatch shifts the phase of `dueAt`
- * against the cron ticks, which is harmless: the next probe waits for the
- * tick after its due time as usual, and that dispatch re-centres the phase.
+ * Dispatches this user's probe now instead of on the next cron tick, up to
+ * DISPATCH_TICK_MS away. Only their row: running the whole dispatcher
+ * off-cycle would also probe every other user due since the last tick, and
+ * active rows come due a minute after each probe. The dispatcher probes the
+ * row only if it is still due and moves `dueAt` on in the same transaction,
+ * so a cron tick landing with the kick cannot probe twice. An off-cycle
+ * dispatch shifts the phase of this row's `dueAt` against the cron ticks,
+ * which is harmless: the next probe waits for the tick after its due time as
+ * usual, and that dispatch re-centres the phase.
  */
-async function dispatchNow(ctx: MutationCtx): Promise<void> {
-  await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, {});
+async function dispatchNow(ctx: MutationCtx, userId: string): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.sync.dispatchTripwire, { userId });
 }
 
 /** Sent by an open, in-use client at most every HEARTBEAT_MS. */
@@ -70,7 +73,7 @@ export const heartbeat = mutation({
         .unique();
       if (credential?.status === "active") {
         await ctx.db.insert("syncSchedule", { userId, dueAt: now, activeUntil });
-        await dispatchNow(ctx);
+        await dispatchNow(ctx, userId);
       }
       return null;
     }
@@ -85,7 +88,7 @@ export const heartbeat = mutation({
     const promoted = Math.max(now, nextTripwireAt(row.lastDispatchedAt ?? 0, true));
     const dueAt = Math.min(row.dueAt, promoted);
     await ctx.db.patch(row._id, { activeUntil, dueAt });
-    if (dueAt <= now) await dispatchNow(ctx);
+    if (dueAt <= now) await dispatchNow(ctx, userId);
     return null;
   },
 });
