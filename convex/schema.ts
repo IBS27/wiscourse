@@ -766,6 +766,9 @@ export default defineSchema({
     inputTokens: v.optional(v.number()), outputTokens: v.optional(v.number()), toolCalls: v.optional(v.number()),
     reused: v.optional(v.boolean()),
     error: v.optional(v.string()), validationIssues: v.optional(v.array(v.string())),
+    // Failed runs for one (source revision, model, prompt) so the nightly
+    // refresh stops re-running the model on inputs that keep failing.
+    failedKey: v.optional(v.string()), failedAttempts: v.optional(v.number()),
   }).index("by_user_course", ["userId", "courseCanvasId"]),
   courseDocuments: defineTable({
     userId: v.string(), courseCanvasId: v.number(), fileCanvasId: v.number(), fingerprint: v.string(),

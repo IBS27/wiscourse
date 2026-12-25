@@ -157,3 +157,26 @@ it("ignores cancelled/stale generations and does not cache another user's docume
   });
   expect(await t.query(internal.courseSources.document, { interpretationId: id, fileCanvasId: 99, fingerprint: "f" })).toBeNull();
 });
+
+it("stops automatically re-running a course that keeps failing until its source changes", async () => {
+  vi.stubEnv("OPENAI_API_KEY", "");
+  const { t, id } = await setup();
+  const state = () => t.run(async (ctx) => (await ctx.db.get(id))!);
+  const failAndRefresh = async () => {
+    const { generation, sourceRevision } = await state();
+    await t.mutation(internal.courseInterpretations.finish, {
+      interpretationId: id, generation, revision: sourceRevision, hash: "h",
+      error: "Interpretation failed source validation.", inputTokens: 1, outputTokens: 1, toolCalls: 0,
+    });
+    await t.mutation(internal.courseInterpretations.refreshEnabled, { userId: "student" });
+    return (await state()).generation - generation;
+  };
+  // The first two failures are retried by the post-sync refresh; the third is not.
+  expect([await failAndRefresh(), await failAndRefresh(), await failAndRefresh()]).toEqual([1, 1, 0]);
+  expect(await state()).toMatchObject({ status: "failed", failedAttempts: 3 });
+
+  // New source content starts a fresh count.
+  await t.run((ctx) => ctx.db.patch(id, { sourceRevision: 1 }));
+  expect(await failAndRefresh()).toBe(1);
+  expect((await state()).failedAttempts).toBe(1);
+});
