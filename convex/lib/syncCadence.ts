@@ -3,7 +3,10 @@
 
 const MINUTE_MS = 60_000;
 
-/** The dispatcher cron's period. Every due user is probed on the next tick. */
+/**
+ * The dispatcher wakes only on multiples of this on the wall clock, so users
+ * due close together share a run. A due user is probed on the next tick.
+ */
 export const DISPATCH_TICK_MS = 2 * MINUTE_MS;
 /** Tripwire period while the user has the app open and in use. */
 export const ACTIVE_TRIPWIRE_MS = 2 * MINUTE_MS;
@@ -25,11 +28,19 @@ export const SYNC_DELAYED_MS = IDLE_TRIPWIRE_MS + 2 * DISPATCH_TICK_MS + MINUTE_
 /**
  * The next probe for a user: the last tick within the period, so probes are
  * never further apart than it (idle probes run every 14 minutes on 2-minute
- * ticks). The due time falls midway between ticks, so cron jitter cannot
- * move a probe by a whole tick.
+ * ticks). The due time falls midway between ticks, so a dispatcher that
+ * starts late cannot move a probe by a whole tick.
  */
 export function nextTripwireAt(now: number, active: boolean): number {
   const period = active ? ACTIVE_TRIPWIRE_MS : IDLE_TRIPWIRE_MS;
   const ticks = Math.max(1, Math.floor(period / DISPATCH_TICK_MS));
   return now + ticks * DISPATCH_TICK_MS - DISPATCH_TICK_MS / 2;
+}
+
+/** Keeps a wake clear of its due time, so clock skew cannot find nothing due. */
+const WAKE_MARGIN_MS = 1_000;
+
+/** The tick on which the dispatcher picks up a user due at `dueAt`. */
+export function wakeTickFor(dueAt: number): number {
+  return Math.ceil((dueAt + WAKE_MARGIN_MS) / DISPATCH_TICK_MS) * DISPATCH_TICK_MS;
 }

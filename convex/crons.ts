@@ -1,17 +1,18 @@
 import { cronJobs } from "convex/server";
 import { internal } from "./_generated/api";
-import { DISPATCH_TICK_MS } from "./lib/syncCadence";
 
 const crons = cronJobs();
 
-// Tier 1: cheap change-detection probe. Each tick the dispatcher reads only
-// the users whose probe is due (2 min while active, else 15; see
-// syncSchedule.ts) and fans out one Workpool job per user — never loop users
+// Tier 1: cheap change-detection probe. The dispatcher normally wakes itself
+// when a user is due (see syncSchedule.ts); this cron only recovers rows left
+// without a wake by a deploy, a failed run, or WISCOURSE_BACKGROUND_SYNC
+// having been off. It fans out one Workpool job per user — never loop users
 // inside a cron (overlapping cron runs are skipped, so a slow loop drops
-// cycles silently).
-crons.interval(
+// cycles silently). About every 15 minutes, on even minutes to stay on the
+// dispatcher's 2-minute ticks: between ticks it would probe early.
+crons.cron(
   "canvas tripwire",
-  { minutes: DISPATCH_TICK_MS / 60_000 },
+  "0,14,30,44 * * * *",
   internal.sync.dispatchTripwire,
   {},
 );
