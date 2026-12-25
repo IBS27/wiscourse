@@ -125,3 +125,32 @@ it("serializes one sync lease per user and recovers expired leases without letti
   await t.mutation(internal.syncStore.releaseSync, { userId, lease: first! });
   expect((await t.query(internal.syncStore.getSyncState, { userId }))?.syncLeaseStartedAt).toBe(current);
 });
+
+it("releases the lease in the same write as an unchanged tripwire probe, and keeps it for a changed one", async () => {
+  const { t } = await setup();
+  const state = () => t.query(internal.syncStore.getSyncState, { userId });
+  const probe = async (tripwireSnapshot: string) => {
+    const lease = (await t.mutation(internal.syncStore.claimSync, { userId, full: false }))!;
+    const result = await t.mutation(internal.syncStore.recordTripwire, { userId, lease, tripwireSnapshot });
+    return { lease, result };
+  };
+
+  // Changed: the delta sync still needs the lease, so the caller releases it.
+  const changed = await probe("[1]");
+  expect(changed.result).toEqual({ changed: true, released: false });
+  expect(await state()).toMatchObject({ status: "syncing", syncLeaseStartedAt: changed.lease, tripwireSnapshot: "[1]" });
+  await t.mutation(internal.syncStore.releaseSync, { userId, lease: changed.lease });
+
+  // Unchanged: bookkeeping and release happen together.
+  const unchanged = await probe("[1]");
+  expect(unchanged.result).toEqual({ changed: false, released: true });
+  const after = await state();
+  expect(after).toMatchObject({ status: "idle", tripwireSnapshot: "[1]" });
+  expect(after?.syncLeaseStartedAt).toBeUndefined();
+
+  // A probe whose lease was taken over must not release the new holder's lease.
+  const current = (await t.mutation(internal.syncStore.claimSync, { userId, full: false }))!;
+  const stale = await t.mutation(internal.syncStore.recordTripwire, { userId, lease: current - 1, tripwireSnapshot: "[1]" });
+  expect(stale).toEqual({ changed: false, released: false });
+  expect((await state())?.syncLeaseStartedAt).toBe(current);
+});

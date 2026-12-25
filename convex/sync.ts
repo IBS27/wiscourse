@@ -250,30 +250,30 @@ export const tripwireUser = internalAction({
     if (lease === null) return null;
     // The token this job uses, so a late 401 invalidates only that token.
     let credential: CredentialIdentity | undefined;
+    let released = false;
     try {
       const session = await getCanvasClient(ctx, args.userId);
       credential = session.identity;
       const summary = await session.client.get<CanvasActivityStreamSummaryItem[]>(
         "/users/self/activity_stream/summary",
       );
-      const snapshot = JSON.stringify(summary);
-      const state = await ctx.runQuery(internal.syncStore.getSyncState, {
+      const probe = await ctx.runMutation(internal.syncStore.recordTripwire, {
         userId: args.userId,
-      });
-      const changed = snapshot !== state?.tripwireSnapshot;
-      await ctx.runMutation(internal.syncStore.recordSyncResult, {
-        userId: args.userId,
-        kind: "tripwire",
-        tripwireSnapshot: snapshot,
+        lease,
+        tripwireSnapshot: JSON.stringify(summary),
         rateLimitRemaining: session.rateLimitRemaining(),
       });
-      if (changed) {
+      released = probe.released;
+      if (probe.changed) {
         await runDeltaSync(ctx, args.userId, session);
       }
     } catch (error) {
       await handleSyncError(ctx, args.userId, error, credential);
     } finally {
-      await ctx.runMutation(internal.syncStore.releaseSync, { userId: args.userId, lease });
+      // An unchanged probe already released the lease in recordTripwire.
+      if (!released) {
+        await ctx.runMutation(internal.syncStore.releaseSync, { userId: args.userId, lease });
+      }
     }
     return null;
   },
