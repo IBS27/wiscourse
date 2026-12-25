@@ -35,7 +35,7 @@ import {
   rebuildCourseInboxSnapshot,
   rebuildCourseTodoSnapshot,
 } from "./lib/projections";
-import { patchManifestRow, submissionMatchesManifest } from "./lib/syncManifest";
+import { loadSyncManifest, patchManifestRow, submissionMatchesManifest } from "./lib/syncManifest";
 
 const courseUpsert = v.object({
   canvasId: v.number(),
@@ -243,12 +243,7 @@ export const upsertCourses = internalMutation({
       sideTasks.push(ctx.db.delete(change._id));
     }
     for (const courseCanvasId of result.changedCanvasIds) {
-      sideTasks.push(
-        rebuildCourseGrades(ctx, args.userId, courseCanvasId),
-        rebuildCourseHubMeta(ctx, args.userId, courseCanvasId),
-        rebuildCourseInboxSnapshot(ctx, args.userId, courseCanvasId),
-        rebuildCourseTodoSnapshot(ctx, args.userId, courseCanvasId),
-      );
+      sideTasks.push(...rebuildCourse(ctx, args.userId, courseCanvasId));
     }
     for (const courseCanvasId of result.deleted) {
       sideTasks.push(
@@ -264,6 +259,60 @@ export const upsertCourses = internalMutation({
     }
     if (sideTasks.length > 0) await Promise.all(sideTasks);
     return null;
+  },
+});
+
+function rebuildCourse(ctx: MutationCtx, userId: string, courseCanvasId: number) {
+  return [
+    rebuildCourseGrades(ctx, userId, courseCanvasId),
+    rebuildCourseHubMeta(ctx, userId, courseCanvasId),
+    rebuildCourseInboxSnapshot(ctx, userId, courseCanvasId),
+    rebuildCourseTodoSnapshot(ctx, userId, courseCanvasId),
+  ];
+}
+
+/**
+ * Stores courses the user does not have yet, straight from the course list,
+ * so a first sync shows them before it fetches any details. Stored courses
+ * are left alone: a bare list row would clear their syllabus, tabs and
+ * instructors. Returns the courses whose assignments should be fetched
+ * first: the new ones, or all of them until a full sync has succeeded, so a
+ * retry picks up where the failed attempt stopped.
+ */
+export const insertNewCourses = internalMutation({
+  args: { userId: v.string(), courses: v.array(courseUpsert) },
+  returns: v.array(v.number()),
+  handler: async (ctx, args) => {
+    const [manifest, state] = await Promise.all([
+      loadSyncManifest(ctx, args.userId, "courses", 0),
+      ctx.db
+        .query("syncState")
+        .withIndex("by_user", (q) => q.eq("userId", args.userId))
+        .unique(),
+    ]);
+    const known = new Set(
+      manifest?.entries.keys() ??
+        (
+          await ctx.db
+            .query("courses")
+            .withIndex("by_user", (q) => q.eq("userId", args.userId))
+            .collect()
+        ).map((course) => course.canvasId),
+    );
+    const added = args.courses.filter((course) => !known.has(course.canvasId));
+    if (added.length > 0) {
+      await upsertByCanvasId(ctx, "courses", args.userId, added, undefined, {
+        // Deletes nothing when nothing is stored, but makes the upsert write
+        // the manifest even for fewer than four courses.
+        prune: known.size === 0,
+      });
+      await Promise.all([
+        ...added.flatMap((course) => rebuildCourse(ctx, args.userId, course.canvasId)),
+        bumpIcsRevision(ctx, args.userId),
+      ]);
+    }
+    const first = state?.lastFullSyncAt === undefined ? args.courses : added;
+    return first.map((course) => course.canvasId);
   },
 });
 
@@ -318,6 +367,9 @@ export const upsertAssignments = internalMutation({
     // Full sync only: the caller has the complete set for this course, so
     // rows Canvas no longer returns (deleted or unpublished) can go.
     prune: v.optional(v.boolean()),
+    // The second write of a first sync: a submission the assignment list left
+    // out is old news, not something the student just handed in.
+    skipAutoDone: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -332,12 +384,14 @@ export const upsertAssignments = internalMutation({
       args.userId,
       rows,
       async (existing, row) => {
-        await markDoneIfNewlySubmitted(
-          ctx,
-          args.userId,
-          existing,
-          row.submission,
-        );
+        if (args.skipAutoDone !== true) {
+          await markDoneIfNewlySubmitted(
+            ctx,
+            args.userId,
+            existing,
+            row.submission,
+          );
+        }
         if (args.logChanges && existing !== null) {
           for (const field of ["dueAt", "pointsPossible"] as const) {
             if (existing[field] === row[field]) continue;

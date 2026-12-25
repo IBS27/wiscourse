@@ -334,6 +334,34 @@ async function runFullSync(
     (course) => usable(course) && !activeIds.has(course.id),
   );
 
+  // First sync, or a newly added course: show the courses, then their
+  // assignments, before the slow per-course details. The main loop below
+  // reuses these responses, so this adds no Canvas requests.
+  const firstIds: number[] = await ctx.runMutation(internal.syncStore.insertNewCourses, {
+    userId,
+    courses: [
+      ...activeCourses.map((course) =>
+        mapCourse(course, inlineCourseTabIds(course), "active", undefined, undefined),
+      ),
+      ...completedCourses.map((course) =>
+        mapCourse(course, inlineCourseTabIds(course), "completed", undefined, undefined),
+      ),
+    ],
+  });
+  const early = new Map<number, CanvasAssignment[] | undefined>();
+  for (const courseId of firstIds.filter((id) => activeIds.has(id))) {
+    const assignments = await courseAssignments(client, courseId);
+    early.set(courseId, assignments);
+    if (assignments === undefined) continue;
+    await ctx.runMutation(internal.syncStore.upsertAssignments, {
+      userId,
+      courseCanvasId: courseId,
+      assignments: assignments.map((assignment) => mapAssignment(assignment)),
+      logChanges: true,
+      prune: true,
+    });
+  }
+
   const courseUpserts: CourseUpsert[] = [];
   for (const course of activeCourses) {
     const tabs = await courseTabIds(client, course);
@@ -357,17 +385,9 @@ async function runFullSync(
 
   for (const course of [...activeCourses, ...completedCourses]) {
     const active = activeIds.has(course.id);
-    const assignments = await tolerateDisabledTab<CanvasAssignment[] | undefined>(
-      () =>
-        client.getPaginated<CanvasAssignment>(
-          `/courses/${course.id}/assignments`,
-          {
-            "include[]": ["submission", "score_statistics"],
-            order_by: "due_at",
-          },
-        ),
-      undefined,
-    );
+    const assignments = early.has(course.id)
+      ? early.get(course.id)
+      : await courseAssignments(client, course.id);
     const submissions =
       active && assignments !== undefined && assignments.length > 0
         ? await tolerateDisabledTab(
@@ -394,6 +414,7 @@ async function runFullSync(
         ),
         logChanges: active,
         prune: true,
+        skipAutoDone: early.has(course.id),
       });
     }
 
@@ -636,6 +657,21 @@ async function handleSyncError(
   // Rethrow so the Workpool retries with backoff (covers transient Canvas
   // 5xx and rate-limit errors).
   throw error;
+}
+
+/** A course's assignments, or undefined when Canvas hides them. */
+async function courseAssignments(
+  client: CanvasClient,
+  courseCanvasId: number,
+): Promise<CanvasAssignment[] | undefined> {
+  return await tolerateDisabledTab<CanvasAssignment[] | undefined>(
+    () =>
+      client.getPaginated<CanvasAssignment>(`/courses/${courseCanvasId}/assignments`, {
+        "include[]": ["submission", "score_statistics"],
+        order_by: "due_at",
+      }),
+    undefined,
+  );
 }
 
 /**
