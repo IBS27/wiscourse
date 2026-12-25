@@ -143,7 +143,7 @@ function scriptedModel(steps: Chunk[][], paused: (step: number) => Promise<void>
   return new MockLanguageModelV4({
     doStream: async () => {
       const step = next++;
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 300));
       const chunks: Chunk[] = [
         { type: "text-end", id: "opening" },
         ...steps[step],
