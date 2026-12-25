@@ -16,6 +16,8 @@ import {
 } from "@/lib/dates";
 import { isOverdue } from "@/lib/agenda";
 import { courseStyle, useCourses } from "@/lib/hooks";
+import { sameData } from "@/lib/same-data";
+import { useDisplayTimeZone } from "@/lib/time-zone";
 import { cn } from "@/lib/utils";
 
 interface RowProps {
@@ -28,16 +30,19 @@ interface RowProps {
 }
 
 /**
- * The clock ticks every minute, but all a row takes from it is how late it
- * is. That text is worked out here and handed down, so a row re-renders when
- * its own text changes and not on every tick.
+ * Turns what changes for every row at once (the minute clock, the course list)
+ * into the text and colour this row shows, so the row below re-renders when
+ * something on it changes and not on every tick.
  */
 export const AgendaItem = memo(function AgendaItem({ now, ...row }: RowProps & { now: number }) {
-  const { dueAt } = row.item;
+  const { label, color } = useCourses();
+  const { dueAt, courseCanvasId } = row.item;
   const overdue = dueAt !== undefined && isOverdue(row.item, now);
   return (
     <AgendaRow
       {...row}
+      code={label(courseCanvasId)}
+      color={color(courseCanvasId)}
       late={overdue ? formatLate(dueAt, now) : undefined}
       lateShort={overdue ? formatLateShort(dueAt, now) : undefined}
     />
@@ -51,13 +56,14 @@ const AgendaRow = memo(function AgendaRow({
   todayKey,
   compact = false,
   hideCourse = false,
+  code,
+  color,
   late,
   lateShort,
-}: RowProps & { late?: string; lateShort?: string }) {
-  const { label, color } = useCourses();
+}: RowProps & { code?: string; color: string; late?: string; lateShort?: string }) {
+  useDisplayTimeZone(); // the times below are formatted on it
   const setDone = useMutation(api.todos.setDone);
   const done = item.doneAt !== undefined;
-  const code = label(item.courseCanvasId);
   const overdue = late !== undefined;
   const subDone = item.subtasks.filter((s) => s.done).length;
 
@@ -117,7 +123,7 @@ const AgendaRow = memo(function AgendaRow({
         compact && "pr-[14px] pl-[14px] after:left-[43px] before:left-[43px] md:pr-[14px] md:pl-[14px] md:after:left-[43px] md:before:left-[43px]",
       )}
       style={{
-        ...courseStyle(color(item.courseCanvasId)),
+        ...courseStyle(color),
         contentVisibility: "auto",
         containIntrinsicSize: "auto 62px",
       }}
@@ -164,7 +170,7 @@ const AgendaRow = memo(function AgendaRow({
       )}
     </div>
   );
-});
+}, sameData);
 
 function StatusPill({ item, done, overdue }: { item: TodoItem; done: boolean; overdue: boolean }) {
   if (done) {

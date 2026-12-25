@@ -2,7 +2,7 @@
 // Long lists must not re-render every row when one row changes, when the
 // minute clock ticks, or when Convex re-delivers the same result.
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { api } from "../convex/_generated/api";
 import type { FeedItem } from "../convex/inbox";
@@ -10,13 +10,14 @@ import type { TodoItem } from "../convex/todos";
 import { AgendaItem } from "../src/components/agenda/agenda-item";
 import { InboxRow } from "../src/components/inbox/row";
 import { useStableQuery } from "../src/lib/convex-query";
-import { shareStructure } from "../src/lib/structural-share";
+import { sameData } from "../src/lib/same-data";
+import { setDisplayTimeZone } from "../src/lib/time-zone";
 
-const convex = vi.hoisted(() => ({ result: undefined as unknown, rowRenders: 0 }));
+const convex = vi.hoisted(() => ({ result: undefined as unknown, courses: undefined as unknown, rowRenders: 0 }));
 vi.mock("convex/react", () => ({
-  // The list under test gets `convex.result`; the course list stays loading.
+  // The list under test gets `convex.result`; the course list takes no arguments.
   useQuery: (_query: unknown, args?: unknown) =>
-    args === "skip" || Object.keys(args as object).length === 0 ? undefined : convex.result,
+    args === "skip" ? undefined : Object.keys(args as object).length === 0 ? convex.courses : convex.result,
   // Each agenda row asks for its mutation once per render.
   useMutation: () => {
     convex.rowRenders += 1;
@@ -35,7 +36,11 @@ vi.mock("../src/lib/feed", async (original) => {
   return { ...feed, feedTitle: (item: FeedItem) => (feedTitle.calls += 1, feed.feedTitle(item)) };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  convex.courses = undefined;
+  setDisplayTimeZone(undefined);
+});
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 9, 14, 18, 0);
@@ -119,37 +124,41 @@ it("re-renders only the inbox rows whose content or age text changed", () => {
   expect(renders(() => view.rerender(<Inbox now={NOW + 60_000} />))).toBe(1);
 });
 
-it("shares structure only where values are deep-equal", () => {
-  const bytes = (...values: number[]) => new Uint8Array(values).buffer;
-  const prev = {
-    rows: [{ _id: "a", tags: ["x"], big: 1n, blob: bytes(1, 2) }, { _id: "b", tags: [], big: 2n, blob: bytes(3) }],
-    cursor: null,
-  };
-  const equal = { rows: [{ _id: "a", tags: ["x"], big: 1n, blob: bytes(1, 2) }, { _id: "b", tags: [], big: 2n, blob: bytes(3) }], cursor: null };
-  expect(shareStructure(prev, equal)).toBe(prev);
+it("re-renders for the display zone, and for the course list only where a row shows it", () => {
+  const todos = [todo(0, NOW + 24 * HOUR), { ...todo(1, NOW + 24 * HOUR), courseCanvasId: 8 }];
+  const courses = [7, 8].map((canvasId) => ({ canvasId, name: `Course ${canvasId}`, courseCode: `MATH ${canvasId}`, color: "red" }));
+  convex.result = todos;
+  convex.courses = courses;
+  setDisplayTimeZone("America/Chicago");
+  const view = render(<Tasks now={NOW} />);
+  expect(screen.getAllByText(/1:00 PM/).length).toBeGreaterThan(0);
 
-  // Row b changed and a new row pushed both down one place.
-  const next = {
-    rows: [{ _id: "c", tags: [], big: 3n, blob: bytes() }, { _id: "a", tags: ["x"], big: 1n, blob: bytes(1, 2) }, { _id: "b", tags: [], big: 2n, blob: bytes(4) }],
-    cursor: null,
-  };
-  const frozen = JSON.stringify(next, (_key, value: unknown) => (typeof value === "bigint" ? `${value}n` : value));
-  const shared = shareStructure(prev, next);
-  expect(shared).toEqual(next);
-  expect(shared.rows[1]).toBe(prev.rows[0]);
-  expect(shared.rows[2]).not.toBe(prev.rows[1]);
-  expect(shared.rows[2].blob).toBe(next.rows[2].blob);
-  // Inputs are never written to.
-  expect(JSON.stringify(next, (_key, value: unknown) => (typeof value === "bigint" ? `${value}n` : value))).toBe(frozen);
+  // The course list is delivered again, then one course gets a new colour.
+  convex.rowRenders = 0;
+  convex.courses = redelivered(courses);
+  view.rerender(<Tasks now={NOW + 60_000} />);
+  expect(convex.rowRenders).toBe(0);
+  convex.courses = [courses[0], { ...courses[1], color: "blue" }];
+  view.rerender(<Tasks now={NOW + 120_000} />);
+  expect(convex.rowRenders).toBe(1);
 
-  // Differing shapes and prototypes are never merged.
-  class Point { x = 1; }
-  const point = new Point();
-  expect(shareStructure({ x: 1 }, point)).toBe(point);
-  expect(shareStructure([1], { 0: 1 })).toEqual({ 0: 1 });
-  expect(shareStructure({ a: 1, b: undefined }, { a: 1, c: undefined })).toEqual({ a: 1, c: undefined });
-  expect(Object.keys(shareStructure({ a: 1, b: undefined }, { a: 1, c: undefined }))).toEqual(["a", "c"]);
-  expect(shareStructure({ a: 1 }, { a: 1, b: 2 })).toEqual({ a: 1, b: 2 });
-  expect(shareStructure(1n, 1n)).toBe(1n);
-  expect(shareStructure(prev, null)).toBe(null);
+  // A saved zone arrives after the rows are up: nothing in their props changes.
+  act(() => setDisplayTimeZone("America/New_York"));
+  expect(screen.getAllByText(/2:00 PM/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/1:00 PM/)).toBeNull();
+});
+
+it("treats props as the same only when they are equal plain data", () => {
+  const row = { item: { _id: "a", tags: ["x"], n: 1n }, at: undefined };
+  expect(sameData(row, { item: { _id: "a", tags: ["x"], n: 1n }, at: undefined })).toBe(true);
+  expect(sameData(row, { item: { _id: "a", tags: ["y"], n: 1n }, at: undefined })).toBe(false);
+  expect(sameData({ a: undefined }, { b: undefined })).toBe(false);
+  expect(sameData({ a: 1 }, { a: 1, b: 2 })).toBe(false);
+  expect(sameData([1, 2], [1])).toBe(false);
+  expect(sameData([], {})).toBe(false);
+  expect(sameData({}, null)).toBe(false);
+  // Functions and other objects count as changed unless they are the same one.
+  expect(sameData({ f: () => 1 }, { f: () => 1 })).toBe(false);
+  expect(sameData(new Date(0), new Date(0))).toBe(false);
+  expect(sameData(new ArrayBuffer(1), new ArrayBuffer(1))).toBe(false);
 });
