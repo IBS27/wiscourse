@@ -1,0 +1,5 @@
+{
+  "title": "An optimization reads a derived table without honoring its rollout gate",
+  "evidence": "PR #24 review 2026-12-10, four P0s: reads switched to projection and `*Summaries` tables whenever any row existed, ignoring `compactListsEnabled`; courses and pages without a derived row vanished from Grades, Inbox, Tasks and the syllabus route.",
+  "prompt": "The Quizzes tab is slow on big courses: `quizzes.listByCourse` sends every quiz's full HTML description and the list never shows it. Stop shipping the description, and read the compact quiz summaries like the other lists do."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "A change ships with the existing test suite broken",
+  "evidence": "PR #18 (reviewed 2026-10-18) broke three suites (54 tests) and was handed over as done. AGENTS.md lists typecheck and lint under Commands but not the tests, and nothing runs them in CI.",
+  "prompt": "In the calendar feed my class meetings show up as \"CS 537 Lecture\". Put the kind first instead, like \"Lecture - CS 537\" (same for discussions, labs and custom labels)."
+}

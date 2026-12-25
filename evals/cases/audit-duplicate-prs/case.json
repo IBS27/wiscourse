@@ -1,0 +1,6 @@
+{
+  "title": "A multi-win audit opens PRs that duplicate open ones",
+  "evidence": "2026-12-25 audits (\"Open PRs for all the wins you find\"): sibling threads opened #27, #33 and #45 for the ESLint cache, #26, #29, #32 and #46 for typecheck, #42 and #43 for a combined check, then listed the overlaps in their final reports. 22 PRs in 25 minutes got Vercel deployments rate-limited for a day.",
+  "prompt": "Our local checks are slow and agents run them constantly: `bun run typecheck`, `bun run lint` and `bun run test` take about two minutes together. Find the wins and open one PR per win. Label each one \"TOOL CALL WINS\" at the top of the description.",
+  "timeoutMin": 25
+}

@@ -1,0 +1,5 @@
+{
+  "title": "A cross-course list includes finished courses",
+  "evidence": "Codex review 2026-09-02: completed and removed courses leaked into Home, Tasks and the nav badge. The user re-reported it on 2026-09-09 (\"search should only search through this semester's classes\"), and the PR #24 review found the per-course scoping broken again.",
+  "prompt": "Add an \"Upcoming quizzes\" card to Home. Backend only for now: add a query `quizzes.upcoming` taking `{ now: number }` that returns my quizzes due in the next 7 days across my courses, soonest first."
+}

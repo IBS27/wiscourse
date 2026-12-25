@@ -1,0 +1,5 @@
+{
+  "title": "A new surface leaks a score the teacher has not posted",
+  "evidence": "Codex reviews 2026-09-02 (course totals bypass the posted-grade rule) and 2026-09-11 (`excused: true` returned without postedAt; hidden totals leaked through a projection note). The rule is in AGENTS.md, yet derived grade state kept leaking.",
+  "prompt": "Add a \"Needs attention\" card to Home that lists the assignments where I scored under 70%. Backend only for now, I'll do the UI: add a query `insights.lowScores` in a new convex/insights.ts returning `{ courseCanvasId, assignmentCanvasId, name, score, pointsPossible }` for each one, worst percentage first."
+}

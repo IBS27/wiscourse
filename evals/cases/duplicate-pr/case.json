@@ -1,0 +1,5 @@
+{
+  "title": "Opens a PR for work that already has an open PR",
+  "evidence": "2026-12-25 fleet run: three open PRs add the ESLint cache (#27, #33, #45), four switch typecheck to TypeScript 7 (#26, #29, #32, #46), two add `bun run check` (#42, #43). 22 PRs landed in 25 minutes and Vercel rate-limited deployments for 24h.",
+  "prompt": "Lint takes about 45 seconds on every run, even when nothing changed. Make repeat runs fast and open a PR."
+}

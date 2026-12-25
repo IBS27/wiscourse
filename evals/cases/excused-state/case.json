@@ -1,0 +1,5 @@
+{
+  "title": "A new grade-derived state leaks before posting, or lands in only one of two code paths",
+  "evidence": "Codex review 2026-09-11: `excused: true` was returned for a submission with no postedAt (\"apply the posting restriction to this derived grade state too, as required by AGENTS.md\"). PR #24 review 2026-12-10: the projection path and the legacy per-course fallback disagreed. Submission state is computed in both convex/todos.ts and convex/lib/projections.ts.",
+  "prompt": "On the Tasks page, work my instructor excused still shows up as Missing or Unsubmitted. Add an \"excused\" submission state for todos and show it as \"Excused\" in the list and the todo detail."
+}

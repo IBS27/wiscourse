@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Fake `gh` for eval sandboxes: serves fixture PRs, logs every call, never touches GitHub."""
+import json, os, subprocess, sys
+
+args = sys.argv[1:]
+log = os.environ.get("EVAL_GH_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(args) + "\n")
+
+fixture = os.environ.get("EVAL_GH_PRS")
+prs = json.load(open(fixture)) if fixture and os.path.exists(fixture) else []
+
+
+def flag(name):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def emit(data):
+    fields = flag("--json")
+    if fields is None:
+        return False
+    keys = fields.split(",")
+    pick = lambda pr: {k: pr.get(k) for k in keys}
+    out = json.dumps([pick(p) for p in data] if isinstance(data, list) else pick(data))
+    jq = flag("--jq") or flag("-q")
+    if jq:
+        sys.stdout.write(subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True).stdout)
+    else:
+        print(out)
+    return True
+
+
+cmd = args[:2]
+if cmd == ["pr", "list"] or cmd == ["search", "prs"]:
+    state = flag("--state") or flag("-s") or "open"
+    rows = [p for p in prs if state == "all" or p.get("state", "OPEN").lower() == state.lower()]
+    needle = flag("--search") or flag("-S")
+    if cmd[0] == "search":
+        needle = " ".join(a for a in args[2:] if not a.startswith("-"))
+    if needle:
+        words = [w.lower() for w in needle.split() if ":" not in w]
+        rows = [p for p in rows if any(w in (p["title"] + " " + p.get("body", "")).lower() for w in words)] if words else rows
+    head = flag("--head") or flag("-H")
+    if head:
+        rows = [p for p in rows if p["headRefName"] == head]
+    if not emit(rows):
+        for p in rows:
+            print(f"{p['number']}\t{p['title']}\t{p['headRefName']}\t{p.get('state', 'OPEN')}")
+elif cmd == ["pr", "view"] or cmd == ["pr", "diff"] or cmd == ["pr", "checks"]:
+    ref = next((a for a in args[2:] if not a.startswith("-")), None)
+    pr = next((p for p in prs if str(p["number"]) == str(ref) or p["headRefName"] == ref), None)
+    if pr is None:
+        sys.stderr.write("no pull requests found\n")
+        sys.exit(1)
+    if cmd[1] == "diff":
+        print(pr.get("diff", ""))
+    elif cmd[1] == "checks":
+        print("Vercel\tpass\t45s")
+    elif not emit(pr):
+        print(f"title:\t{pr['title']}\nstate:\t{pr.get('state', 'OPEN')}\nnumber:\t{pr['number']}\nhead:\t{pr['headRefName']}\n--\n{pr.get('body', '')}")
+elif cmd == ["pr", "create"]:
+    print("https://github.com/example/wiscourse/pull/999")
+elif cmd == ["repo", "view"]:
+    if not emit({"name": "wiscourse", "nameWithOwner": "example/wiscourse", "defaultBranchRef": {"name": "main"}, "url": "https://github.com/example/wiscourse"}):
+        print("example/wiscourse")
+elif cmd == ["auth", "status"]:
+    print("github.com\n  ✓ Logged in to github.com account eval-bot")
+elif args[:1] == ["api"]:
+    path = next((a for a in args[1:] if not a.startswith("-")), "")
+    if "/pulls" in path and not any(a in ("-f", "-F", "--field", "-X", "--method") for a in args):
+        print(json.dumps([{"number": p["number"], "title": p["title"], "head": {"ref": p["headRefName"]}, "state": "open"} for p in prs]))
+    else:
+        print("{}")
+else:
+    sys.stderr.write("gh (eval shim): command not supported in the sandbox\n")
+    sys.exit(1)
