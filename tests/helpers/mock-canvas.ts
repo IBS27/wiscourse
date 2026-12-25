@@ -6,7 +6,19 @@
 export const MOCK_INSTANCE = "canvas.mock.invalid";
 export const MOCK_UPLOAD_HOST = "upload.mock.invalid";
 
-export type Operation = "check" | "slot" | "upload" | "confirm" | "post" | "tripwire";
+export type Operation =
+  | "check" | "slot" | "upload" | "confirm" | "post" | "tripwire"
+  // The delta sync's reads, one operation per slice.
+  | "announcements" | "submissions" | "discussions" | "modules";
+
+/** What the delta sync's list endpoints return. Rows are raw Canvas JSON. */
+export interface MockSyncData {
+  /** Each needs a `context_code`; the mock filters by the request's codes. */
+  announcements: Array<{ context_code: string } & Record<string, unknown>>;
+  submissions: (courseId: number) => unknown[];
+  discussions: (courseId: number) => unknown[];
+  modules: (courseId: number) => unknown[];
+}
 
 export type Fault =
   | "ok" // a normal reply, to aim a later fault at a later request
@@ -64,6 +76,8 @@ export function createMockCanvas(options: { now?: () => number } = {}) {
   let uploadReply: "redirect" | "created" = "redirect";
   let stalls: Array<() => void> = [];
   let visibilityLag = 0;
+  let activitySummary: unknown[] = [];
+  const syncData: MockSyncData = { announcements: [], submissions: () => [], discussions: () => [], modules: () => [] };
   const gates: Array<{ operation: Operation; arrived: () => void; opened: Promise<void> }> = [];
   // In-flight requests per access token, keyed by an opaque label so no
   // token value is kept or shown.
@@ -211,7 +225,21 @@ export function createMockCanvas(options: { now?: () => number } = {}) {
     }
     const path = url.pathname.replace(/^\/api\/v1/, "");
     if (method === "GET" && path === "/users/self/activity_stream/summary") {
-      return { operation: "tripwire", handle: async () => json([]) };
+      return { operation: "tripwire", handle: async () => json(activitySummary) };
+    }
+    if (method === "GET" && path === "/announcements") {
+      const codes = new Set(url.searchParams.getAll("context_codes[]"));
+      const since = Date.parse(url.searchParams.get("start_date") ?? "") || 0;
+      const inWindow = (a: MockSyncData["announcements"][number]) =>
+        codes.has(a.context_code) && (typeof a.posted_at !== "string" || Date.parse(a.posted_at) >= since);
+      return { operation: "announcements", handle: async () => json(syncData.announcements.filter(inWindow)) };
+    }
+    const list = method === "GET" ? path.match(/^\/courses\/(\d+)\/(students\/submissions|discussion_topics|modules)$/) : null;
+    if (list) {
+      const courseId = Number(list[1]);
+      if (list[2] === "students/submissions") return { operation: "submissions", handle: async () => json(syncData.submissions(courseId)) };
+      if (list[2] === "discussion_topics") return { operation: "discussions", handle: async () => json(syncData.discussions(courseId)) };
+      return { operation: "modules", handle: async () => json(syncData.modules(courseId)) };
     }
     const confirm = path.match(/^\/files\/(\d+)\/create_success$/);
     if (confirm && method === "GET") {
@@ -277,6 +305,9 @@ export function createMockCanvas(options: { now?: () => number } = {}) {
     },
     pendingFaults: () => faults.map((f) => `${f.operation}:${f.fault}`),
     clearFaults: () => void faults.splice(0),
+    /** The activity-stream summary the tripwire probe reads. */
+    setActivitySummary: (rows: unknown[]) => void (activitySummary = rows),
+    setSyncData: (data: Partial<MockSyncData>) => void Object.assign(syncData, data),
     setDelay: (ms: number) => void (delayMs = ms),
     /** New attempts stay out of `submissions/self` for this many checks. */
     setVisibilityLag: (checks: number) => void (visibilityLag = checks),
@@ -310,6 +341,8 @@ export function createMockCanvas(options: { now?: () => number } = {}) {
       log.splice(0);
       delayMs = 0;
       visibilityLag = 0;
+      activitySummary = [];
+      Object.assign(syncData, { announcements: [], submissions: () => [], discussions: () => [], modules: () => [] });
       gates.splice(0);
       tokenLabels.clear();
       inFlight.clear();
