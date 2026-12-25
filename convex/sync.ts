@@ -93,15 +93,25 @@ export const syncPool = new Workpool(components.syncWorkpool, {
 const TRIPWIRE_BATCH = 100;
 
 export const dispatchTripwire = internalMutation({
-  args: {},
+  // `userId` limits the run to that user's row: a heartbeat's off-cycle kick
+  // must not probe everyone else who happens to be due between cron ticks.
+  args: { userId: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { userId }) => {
     if (process.env.WISCOURSE_BACKGROUND_SYNC === "false") return null;
     const now = Date.now();
-    const due = await ctx.db
-      .query("syncSchedule")
-      .withIndex("by_dueAt", (q) => q.lte("dueAt", now))
-      .take(TRIPWIRE_BATCH);
+    const due =
+      userId === undefined
+        ? await ctx.db
+            .query("syncSchedule")
+            .withIndex("by_dueAt", (q) => q.lte("dueAt", now))
+            .take(TRIPWIRE_BATCH)
+        : (
+            await ctx.db
+              .query("syncSchedule")
+              .withIndex("by_user", (q) => q.eq("userId", userId))
+              .collect()
+          ).filter((row) => row.dueAt <= now);
     const credentials = await Promise.all(
       due.map((row) =>
         ctx.db
