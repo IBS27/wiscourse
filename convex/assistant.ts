@@ -3,18 +3,16 @@
 // student's message here, then schedules `assistantAgent.respond`, which
 // streams the reply back through the component. The UI never talks to the
 // model directly and never sees another user's thread.
+//
+// Convex loads this file's whole import graph every time it runs one of these
+// functions, and `messages` re-runs for every chunk of a reply. Importing
+// anything but types from `@convex-dev/agent` brings in the AI SDK and zod, so
+// call the component directly here; what needs the library's own code goes in
+// `assistantMessages`.
 
-import { paginationOptsValidator } from "convex/server";
-import { ConvexError, v } from "convex/values";
-import {
-  abortStream,
-  createThread,
-  listStreams,
-  listUIMessages,
-  saveMessage,
-  syncStreams,
-  vStreamArgs,
-} from "@convex-dev/agent";
+import { paginationOptsValidator, type PaginationResult } from "convex/server";
+import { ConvexError, v, type Infer } from "convex/values";
+import type { SyncStreamsReturnValue, UIMessage } from "@convex-dev/agent";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import {
@@ -22,6 +20,7 @@ import {
   internalQuery,
   mutation,
   query,
+  type QueryCtx,
 } from "./_generated/server";
 import { requireUserId } from "./lib/auth";
 import { isValidTimeZone } from "./lib/zones";
@@ -70,6 +69,32 @@ function provisionalTitle(prompt: string): string {
   return oneLine.length <= 60 ? oneLine : `${oneLine.slice(0, 57).trimEnd()}…`;
 }
 
+/** The agent library's `vStreamArgs`. */
+const vStreamArgs = v.optional(
+  v.union(
+    v.object({ kind: v.literal("list"), startOrder: v.optional(v.number()) }),
+    v.object({
+      kind: v.literal("deltas"),
+      cursors: v.array(v.object({ streamId: v.string(), cursor: v.number() })),
+    }),
+  ),
+);
+
+/** The agent library's `syncStreams`: replies being streamed, or their text past each cursor. */
+async function syncStreams(
+  ctx: QueryCtx,
+  threadId: string,
+  streamArgs: Infer<typeof vStreamArgs>,
+): Promise<SyncStreamsReturnValue | undefined> {
+  if (streamArgs === undefined) return undefined;
+  if (streamArgs.kind === "list") {
+    const { startOrder } = streamArgs;
+    return { kind: "list", messages: await ctx.runQuery(components.agent.streams.list, { threadId, startOrder }) };
+  }
+  const { cursors } = streamArgs;
+  return { kind: "deltas", deltas: await ctx.runQuery(components.agent.streams.listDeltas, { threadId, cursors }) };
+}
+
 // ── Reads ─────────────────────────────────────────────────────────────────
 
 /** The student's chats, newest activity first. Archived ones included. */
@@ -106,21 +131,19 @@ export const messages = query({
     paginationOpts: paginationOptsValidator,
     streamArgs: vStreamArgs,
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<PaginationResult<UIMessage> & { streams: SyncStreamsReturnValue | undefined }> => {
+    const { threadId, paginationOpts, streamArgs } = args;
     const identity = await ctx.auth.getUserIdentity();
-    const row = identity === null ? null : await threadOf(ctx, identity.subject, args.threadId);
+    const row = identity === null ? null : await threadOf(ctx, identity.subject, threadId);
     if (row === null) {
       return { page: [], isDone: true, continueCursor: "", streams: undefined };
     }
     const [paginated, streams] = await Promise.all([
-      listUIMessages(ctx, components.agent, {
-        threadId: args.threadId,
-        paginationOpts: args.paginationOpts,
-      }),
-      syncStreams(ctx, components.agent, {
-        threadId: args.threadId,
-        streamArgs: args.streamArgs,
-      }),
+      // Stream subscriptions ask for zero messages; answer as the library does, without loading it.
+      paginationOpts.numItems === 0
+        ? { page: [], isDone: true, continueCursor: paginationOpts.cursor ?? "" }
+        : ctx.runQuery(internal.assistantMessages.page, { threadId, paginationOpts }),
+      syncStreams(ctx, threadId, streamArgs),
     ]);
     return { ...paginated, streams };
   },
@@ -157,7 +180,7 @@ export const send = mutation({
       if (await turnInProgress(ctx, row, now)) fail("Ask is still replying. Wait for it to finish or stop it.");
     } else {
       const title = provisionalTitle(prompt);
-      const threadId = await createThread(ctx, components.agent, { userId, title });
+      const { _id: threadId } = await ctx.runMutation(components.agent.threads.createThread, { userId, title });
       const id = await ctx.db.insert("assistantThreads", {
         userId,
         threadId,
@@ -169,7 +192,7 @@ export const send = mutation({
       row = (await ctx.db.get(id))!;
     }
 
-    const { messageId } = await saveMessage(ctx, components.agent, {
+    const messageId = await ctx.runMutation(internal.assistantMessages.save, {
       threadId: row.threadId,
       userId,
       prompt,
@@ -214,13 +237,13 @@ export const stop = mutation({
       return null;
     }
     await ctx.db.patch(row._id, { stopRequested: true });
-    const streams = await listStreams(ctx, components.agent, {
+    const streams = await ctx.runQuery(components.agent.streams.list, {
       threadId: row.threadId,
-      includeStatuses: ["streaming"],
+      statuses: ["streaming"],
     });
     await Promise.all(
       streams.map((stream) =>
-        abortStream(ctx, components.agent, { streamId: stream.streamId, reason: "Stopped" }),
+        ctx.runMutation(components.agent.streams.abort, { streamId: stream.streamId, reason: "Stopped" }),
       ),
     );
     return null;
