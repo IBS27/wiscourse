@@ -2,10 +2,10 @@
 // files naming their folder. All the shape-building lives here so the three
 // panes stay presentational and agree on counts, paths and ordering.
 
-import type { Doc } from "../../../convex/_generated/dataModel";
+import type { TreeFile, TreeFolder } from "../../../convex/files";
 
-export type FolderDoc = Doc<"folders">;
-export type FileDoc = Doc<"files">;
+export type FolderDoc = TreeFolder;
+export type FileDoc = TreeFile;
 
 export interface FolderNode {
   folder: FolderDoc;
