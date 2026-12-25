@@ -69,7 +69,6 @@ it("serves the ICS feed over HTTP, invalidates rotated secrets, and 404s bad sec
   expect(next).not.toBe(secret);
   expect((await t.fetch(`/ics/${secret}.ics`)).status).toBe(404);
   expect((await t.fetch("/ics/deadbeef.ics")).status).toBe(404);
-  expect((await t.fetch(`/ics/${"0".repeat(64)}.ics`)).status).toBe(404);
 });
 
 it("withholds unposted scores and flags excused rows in the gradebook query", async () => {

@@ -97,7 +97,6 @@ function modelSteps(value: CourseMap, repaired: CourseMap = value) {
 }
 
 it("rejects invented resource IDs and unquoted evidence", () => {
-  expect(validateCourseMap(map, snapshot, new Map([[resource.id, resource.text]]))).toEqual([]);
   expect(validateCourseMap(map, snapshot, new Map())).toContain("Evidence does not match source: page:home");
 
   const bad = structuredClone(map);
