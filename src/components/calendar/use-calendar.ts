@@ -1,11 +1,12 @@
-import { useTodoList } from "@/lib/list-queries";
-// One place where the calendar's three subscriptions live: todos (due times
-// and plans), calendar events, and class meetings. Every view asks for a set
-// of day keys and gets back the per-day model; the query range is memoised
-// from those days so panning a week is one new subscription, not four.
+// One place where the calendar's three sources live: todos (due times and
+// plans), calendar events, and class meetings. Every view asks for a set of
+// day keys and gets back the per-day model. Paging must not wait for the
+// network: todos come out of the sliding list, and the events of the periods
+// one step away are requested as soon as this one's are here.
 
-import { useMemo } from "react";
-import { useQuery } from "@/lib/convex-query";
+import { useEffect, useMemo } from "react";
+import { useTodoRange } from "@/lib/list-queries";
+import { useQuery, useWarmQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import { expandMeetings, type Meeting } from "../../../convex/lib/meetings";
 import { zonedToUtc } from "../../../convex/lib/zones";
@@ -22,22 +23,36 @@ export interface CalendarData {
   meetings: Meeting[];
 }
 
-export function useCalendarData({ days }: { days: string[] }): CalendarData {
+// Past this many events (some 75 KB) the neighbours are left to load on
+// demand: prefetching them would hold up a slow connection for seconds.
+const MAX_PREFETCH_EVENTS = 100;
+
+/** Midnight to midnight on the display clock, first day to last. */
+function rangeOf(first: string, last: string, zone: string) {
+  return { start: zonedToUtc(first, 0, zone), end: zonedToUtc(addDays(last, 1), 0, zone) };
+}
+
+/** `near` holds the days of the previous and next page. */
+export function useCalendarData({ days, near }: { days: string[]; near: string[][] }): CalendarData {
   const zone = useDisplayTimeZone();
   const { byId, filterable, label } = useCourses();
   const first = days[0];
   const last = days[days.length - 1];
 
-  // Midnight to midnight on the display clock: changing the zone moves the
-  // window, so the zone is part of the range's identity.
-  const range = useMemo(
-    () => ({ start: zonedToUtc(first, 0, zone), end: zonedToUtc(addDays(last, 1), 0, zone) }),
-    [first, last, zone],
-  );
+  // Changing the zone moves the window, so the zone is part of its identity.
+  const range = useMemo(() => rangeOf(first, last, zone), [first, last, zone]);
 
   const todoRange = useMemo(() => ({ from: range.start, to: range.end }), [range]);
-  const todos = useTodoList(todoRange);
+  const todos = useTodoRange(todoRange);
   const eventRows = useQuery(api.calendar.range, range);
+  const warm = useWarmQuery();
+  const prefetch = eventRows !== undefined && eventRows.length <= MAX_PREFETCH_EVENTS;
+  useEffect(() => {
+    if (!prefetch) return;
+    for (const page of near) {
+      warm(api.calendar.range, rangeOf(page[0], page[page.length - 1], zone));
+    }
+  }, [prefetch, near, zone, warm]);
   const meetings = useQuery(api.meetings.list);
 
   // Hidden courses and courses from another term never reach the grid.
