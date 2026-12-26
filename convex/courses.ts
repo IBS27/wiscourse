@@ -2,7 +2,8 @@ import { omit } from "convex-helpers";
 import { compactListsEnabled } from "./lib/listSummaries";
 import { v, type Infer } from "convex/values";
 import { mutation, query, type MutationCtx } from "./_generated/server";
-import schema, { COURSE_COLORS, courseColor } from "./schema";
+import { COURSE_COLORS, courseColor } from "./lib/fields";
+import { coursesTable } from "./lib/mirrorTables";
 import { requireUserId } from "./lib/auth";
 import { parseSyllabusFacts } from "./lib/syllabusFacts";
 import { getSeenByIds } from "./seenState";
@@ -20,7 +21,7 @@ const syllabusFacts = v.object({
 const courseFields = {
   _id: v.id("courses"),
   _creationTime: v.number(),
-  ...schema.tables.courses.validator.fields,
+  ...coursesTable.validator.fields,
 };
 const courseListItem = v.object({
   ...omit(courseFields, ["syncedAt", "syllabusBody"]),

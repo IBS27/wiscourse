@@ -25,7 +25,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { subtask, todoCanvasKind, todoRef } from "./schema";
+import { subtask, todoCanvasKind, todoRef } from "./lib/fields";
 import { requireUserId } from "./lib/auth";
 import { DAY_MS } from "./lib/time";
 import { bumpIcsRevision } from "./lib/projections";

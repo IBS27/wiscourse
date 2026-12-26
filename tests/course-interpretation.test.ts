@@ -10,9 +10,9 @@ import {
   INTERPRETER_VERSION,
   validateCourseMap,
   type CourseMap,
-  type CourseMapDraft,
   type CourseResource,
 } from "../convex/lib/courseMap";
+import type { CourseMapDraft } from "../convex/lib/courseMapDraft";
 
 const provider = vi.hoisted(() => ({ model: undefined as unknown }));
 vi.mock("@ai-sdk/openai", () => ({ openai: () => provider.model }));

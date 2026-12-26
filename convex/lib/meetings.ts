@@ -4,7 +4,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import type { Infer } from "convex/values";
-import type { meetingKind } from "../schema";
+import type { meetingKind } from "./fields";
 import {
   CAMPUS_TIME_ZONE,
   dayKeyIn,

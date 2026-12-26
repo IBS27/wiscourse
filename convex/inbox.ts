@@ -4,7 +4,7 @@ import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/s
 import { requireUserId } from "./lib/auth";
 import { gradeVersion, upsertSeen } from "./seenState";
 import { DAY_MS } from "./lib/time";
-import { scoreStatisticsFields } from "./schema";
+import { scoreStatisticsFields } from "./lib/fields";
 import { activeCourseIds } from "./lib/courses";
 import { syncInboxSeenEntries } from "./lib/projections";
 

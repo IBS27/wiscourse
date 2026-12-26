@@ -3,7 +3,7 @@ import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
 import type { Infer } from "convex/values";
 import { api } from "../../convex/_generated/api";
-import type { entityKind } from "../../convex/schema";
+import type { entityKind } from "../../convex/lib/fields";
 import { DAY_MS } from "./dates";
 
 export type SeenKind = Infer<typeof entityKind>;

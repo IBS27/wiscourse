@@ -20,7 +20,7 @@ import {
   instructorFields,
   scoreStatisticsFields,
   gradingSchemeEntry,
-} from "./schema";
+} from "./lib/fields";
 import { upsertByCanvasId } from "./lib/upsert";
 import { findCanvasTodo } from "./todos";
 import { DAY_MS } from "./lib/time";

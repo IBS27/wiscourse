@@ -13,7 +13,7 @@ import { z } from "zod";
 import { ConvexError } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
-import { COURSE_COLORS, MEETING_KINDS } from "./schema";
+import { COURSE_COLORS, MEETING_KINDS } from "./lib/fields";
 import type { DraftOp } from "./assistantChanges";
 import { ASSISTANT_MODEL } from "./lib/assistant";
 import { CAMPUS_TIME_ZONE, isValidTimeZone } from "./lib/zones";

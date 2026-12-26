@@ -10,7 +10,6 @@ import type { CanvasFile } from "./canvas/types";
 import { internalAction } from "./_generated/server";
 import { internal, components } from "./_generated/api";
 import {
-  courseMapSchema,
   hashContent,
   INTERPRETER_MODEL,
   INTERPRETER_VERSION,
@@ -18,6 +17,7 @@ import {
   validateCourseMap,
   type CourseResource,
 } from "./lib/courseMap";
+import { courseMapSchema } from "./lib/courseMapDraft";
 import { readCoursePdf, MAX_PDF_BYTES } from "./lib/coursePdf";
 
 const instructions = `Interpret the instructor's organization of one Canvas course for human review.
