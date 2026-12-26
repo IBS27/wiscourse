@@ -9,6 +9,7 @@ import { courseStyle, courseTitle, shortCode, type Course } from "@/lib/hooks";
 import { familyName } from "@/lib/instructors";
 import type { useSeen } from "@/lib/seen";
 import { cn } from "@/lib/utils";
+import { useFirstSyncing } from "@/lib/sync-info";
 
 /**
  * Course · next due · new. The new column is exactly as wide as its slots.
@@ -58,6 +59,7 @@ export function LedgerRow({
   seenFiles: ReturnType<typeof useSeen>;
   now: number;
 }) {
+  const firstSyncing = useFirstSyncing();
   const code = shortCode(course);
   const instructor = familyName(course.verifiedInstructors?.[0]);
 
@@ -89,7 +91,7 @@ export function LedgerRow({
 
       <div className={cn("min-w-0 leading-[1.35]", next === undefined && "hidden md:block")}>
         {next === undefined ? (
-          <span className="text-[12.5px] text-ink-3">Nothing due</span>
+          <span className="text-[12.5px] text-ink-3">{firstSyncing ? "Syncing…" : "Nothing due"}</span>
         ) : (
           <>
             <span className="line-clamp-2 text-[13px] text-ink-2 md:line-clamp-1" title={next.title}>
