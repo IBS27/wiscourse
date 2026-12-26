@@ -397,7 +397,10 @@ export const respond = internalAction({
             return undefined;
           },
         },
-        { saveStreamDeltas: { chunking: "word", throttleMs: 80 } },
+        // Every flushed delta is a mutation that re-runs the stream
+        // subscription. 250 ms (the component default) is about four writes
+        // a second instead of twelve; useSmoothText evens out the reveal.
+        { saveStreamDeltas: { chunking: "word", throttleMs: 250 } },
       );
       // Stream errors surface here (the component already failed the message);
       // a stop the student asked for is not an error.
