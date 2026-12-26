@@ -397,10 +397,23 @@ export const course = internalQuery({
         };
       }
       case "pages": {
-        const pages = await ctx.db
-          .query("pages")
+        const hubMeta = await ctx.db
+          .query("courseHubMeta")
           .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
-          .collect();
+          .unique();
+        // Summaries carry no HTML; sort them back into page creation order.
+        const pages =
+          hubMeta?.pageSummariesReady === true
+            ? (
+                await ctx.db
+                  .query("pageSummaries")
+                  .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+                  .collect()
+              ).sort((a, b) => a.sourceCreatedAt - b.sourceCreatedAt)
+            : await ctx.db
+                .query("pages")
+                .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+                .collect();
         return {
           course: c.name,
           pages: pages
