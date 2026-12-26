@@ -2,6 +2,7 @@
 import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "./assets/inter/inter.css";
 import "./index.css";
 
 const LazyAnalytics = lazy(() =>
