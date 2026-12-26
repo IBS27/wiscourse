@@ -77,7 +77,8 @@ import {
 // Convex stops an action after 10 minutes, so an attempt still marked
 // `sending` after this is dead and the watchdog may start the next one.
 export const LEASE_MS = 11 * 60_000;
-// How long an attempt waits when a sync or another attempt holds the lease.
+// How long an attempt waits when a sync or another attempt holds the lease and
+// never releases it. A release sends it at once (see `leaseReleased`).
 export const BUSY_RETRY_MS = 20_000;
 const POST_TIMEOUT_MS = 90_000;
 const UPLOAD_TIMEOUT_MS = 3 * 60_000;
@@ -500,7 +501,7 @@ export const claim = internalMutation({
     if (row === null || row.status !== "queued" || row.dismissed === true) return null;
     // A job that `resume` replaced may still fire; only a due row is sent.
     if (row.nextAttemptAt !== undefined && row.nextAttemptAt > Date.now()) return null;
-    const lease = await claimCanvasLease(ctx, row.userId);
+    const lease = await claimCanvasLease(ctx, row.userId, row._id);
     if (lease === null) {
       await ctx.db.patch(row._id, {
         nextAttemptAt: Date.now() + BUSY_RETRY_MS,
@@ -523,6 +524,21 @@ export const claim = internalMutation({
     });
     await ctx.scheduler.runAfter(LEASE_MS, internal.submissions.recover, { id: row._id, attempt });
     return { ...row, attempt, canvasLease: lease };
+  },
+});
+
+/** Sends the submissions that were waiting for the Canvas lease. The first takes it; the rest wait again. */
+export const leaseReleased = internalMutation({
+  args: { ids: v.array(v.id("submissionOutbox")) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    for (const id of args.ids) {
+      const row = await ctx.db.get(id);
+      if (row === null || row.status !== "queued" || row.dismissed === true) continue;
+      await ctx.db.patch(id, { nextAttemptAt: undefined });
+      await scheduleSend(ctx, id, 0, row.jobId);
+    }
+    return null;
   },
 });
 
