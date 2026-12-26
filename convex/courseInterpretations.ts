@@ -23,6 +23,35 @@ const pool = new Workpool(components.interpretationWorkpool, {
   maxParallelism: 2,
   retryActionsByDefault: false,
 });
+/**
+ * Automatic runs allowed for one (source revision, model, prompt) before the
+ * sync-driven refresh leaves a failed course alone. Each run can spend the
+ * full token budget, and without a cap a course that fails validation is
+ * re-interpreted after every full sync, forever. A manual retry, a source
+ * change, or a new model or prompt version all start a fresh count.
+ */
+const MAX_AUTO_ATTEMPTS = 3;
+
+function attemptKey(revision: number): string {
+  return `${revision}:${INTERPRETER_MODEL}:${INTERPRETER_VERSION}`;
+}
+
+function failureFields(state: Doc<"courseInterpretations">, revision: number) {
+  const failedKey = attemptKey(revision);
+  return {
+    failedKey,
+    failedAttempts: state.failedKey === failedKey ? (state.failedAttempts ?? 0) + 1 : 1,
+  };
+}
+
+function autoRetryExhausted(state: Doc<"courseInterpretations">): boolean {
+  return (
+    state.status === "failed" &&
+    state.failedKey === attemptKey(state.sourceRevision) &&
+    (state.failedAttempts ?? 0) >= MAX_AUTO_ATTEMPTS
+  );
+}
+
 const stateValidator = v.object({
   _id: v.id("courseInterpretations"),
   _creationTime: v.number(),
@@ -173,6 +202,7 @@ export const refreshEnabled = internalMutation({
           ["queued", "running"].includes(state.status) &&
           now - state.requestedAt < 10 * 60_000
         ) &&
+        !autoRetryExhausted(state) &&
         (state.resultRevision !== state.sourceRevision ||
           state.promptVersion !== INTERPRETER_VERSION ||
           state.model !== INTERPRETER_MODEL),
@@ -274,9 +304,15 @@ export const finish = internalMutation({
       state.sourceRevision !== args.revision ||
       !course ||
       course.enrollmentState === "completed";
+    const failed = !stale && (Boolean(args.error) || !args.map);
     await ctx.db.patch(state._id, {
-      status: stale ? "stale" : args.error || !args.map ? "failed" : "ready",
+      status: stale ? "stale" : failed ? "failed" : "ready",
       finishedAt: Date.now(),
+      ...(failed
+        ? failureFields(state, args.revision)
+        : stale
+          ? {}
+          : { failedKey: undefined, failedAttempts: undefined }),
       // A reused map keeps the usage of the run that produced it.
       ...(args.reused
         ? {}
@@ -328,6 +364,7 @@ export const completed = internalMutation({
         status: "failed",
         finishedAt: Date.now(),
         error: "Interpretation ended before saving a result. Please retry.",
+        ...failureFields(state, state.sourceRevision),
       });
     }
     return null;
