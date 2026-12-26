@@ -148,6 +148,28 @@ export const disableIcs = mutation({
 
 // ── The feed itself (called from convex/http.ts) ─────────────────────────
 
+/**
+ * How stale "Last fetched …" may get. Calendar apps poll as often as every
+ * five minutes, around the clock, and every write to the prefs row re-runs
+ * `prefs.get` for every open tab, so only record a fetch when it would
+ * change the label by a meaningful amount.
+ */
+const ICS_FETCH_RECORD_INTERVAL_MS = 60 * 60 * 1000;
+
+function fetchClient(userAgent: string | undefined): string | undefined {
+  return userAgent === undefined ? undefined : clientName(userAgent);
+}
+
+function fetchRecordDue(
+  row: { icsLastFetchedAt?: number; icsLastFetchedBy?: string },
+  client: string | undefined,
+  now: number,
+): boolean {
+  if (row.icsLastFetchedAt === undefined) return true;
+  if (row.icsLastFetchedBy !== client) return true;
+  return now - row.icsLastFetchedAt >= ICS_FETCH_RECORD_INTERVAL_MS;
+}
+
 export const recordIcsFetch = internalMutation({
   args: { secret: v.string(), userAgent: v.optional(v.string()) },
   returns: v.null(),
@@ -157,10 +179,10 @@ export const recordIcsFetch = internalMutation({
       .withIndex("by_icsSecret", (q) => q.eq("icsSecret", args.secret))
       .unique();
     if (row === null) return null;
-    await ctx.db.patch(row._id, {
-      icsLastFetchedAt: Date.now(),
-      icsLastFetchedBy: args.userAgent === undefined ? undefined : clientName(args.userAgent),
-    });
+    const now = Date.now();
+    const client = fetchClient(args.userAgent);
+    if (!fetchRecordDue(row, client, now)) return null;
+    await ctx.db.patch(row._id, { icsLastFetchedAt: now, icsLastFetchedBy: client });
     return null;
   },
 });
@@ -177,8 +199,8 @@ function clientName(userAgent: string): string {
 
 /** 1-doc ETag check for /ics/<secret>.ics conditional polling. */
 export const icsMeta = internalQuery({
-  args: { secret: v.string() },
-  returns: v.union(v.object({ etag: v.string() }), v.null()),
+  args: { secret: v.string(), userAgent: v.optional(v.string()) },
+  returns: v.union(v.object({ etag: v.string(), recordFetch: v.boolean() }), v.null()),
   handler: async (ctx, args) => {
     const prefs = await ctx.db
       .query("userPrefs")
@@ -186,8 +208,13 @@ export const icsMeta = internalQuery({
       .unique();
     if (prefs === null) return null;
     // Include day bucket so rolling relative windows refresh at least daily.
-    const dayBucket = Math.floor(Date.now() / 86_400_000);
-    return { etag: `"v${prefs.icsRevision ?? 0}-d${dayBucket}"` };
+    const now = Date.now();
+    const dayBucket = Math.floor(now / 86_400_000);
+    return {
+      etag: `"v${prefs.icsRevision ?? 0}-d${dayBucket}"`,
+      // Lets the http action skip the bookkeeping mutation on most polls.
+      recordFetch: fetchRecordDue(prefs, fetchClient(args.userAgent), now),
+    };
   },
 });
 

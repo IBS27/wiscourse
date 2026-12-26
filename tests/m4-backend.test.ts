@@ -65,6 +65,17 @@ it("serves the ICS feed over HTTP, invalidates rotated secrets, and 404s bad sec
   expect(body).toContain("SUMMARY:CS 537 Lecture");
   expect(body).toContain("END:VCALENDAR");
 
+  // A calendar app polling again within the hour must not rewrite the prefs
+  // row (every write re-runs prefs.get for each open tab); a new client does.
+  const prefsRow = () =>
+    t.run(async (ctx) => (await ctx.db.query("userPrefs").collect()).find((r) => r.icsSecret === secret)!);
+  const first = await prefsRow();
+  expect(first.icsLastFetchedAt).toBeTypeOf("number");
+  await t.fetch(`/ics/${secret}.ics`);
+  expect(await prefsRow()).toEqual(first);
+  await t.fetch(`/ics/${secret}.ics`, { headers: { "User-Agent": "Google-Calendar-Importer" } });
+  expect((await prefsRow()).icsLastFetchedBy).toBe("Google Calendar");
+
   const next = await student.mutation(api.prefs.regenerateIcs, {});
   expect(next).not.toBe(secret);
   expect((await t.fetch(`/ics/${secret}.ics`)).status).toBe(404);
