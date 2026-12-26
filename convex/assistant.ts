@@ -14,6 +14,7 @@ import {
   saveMessage,
   syncStreams,
   vStreamArgs,
+  type UIMessage,
 } from "@convex-dev/agent";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -24,6 +25,7 @@ import {
   query,
 } from "./_generated/server";
 import { requireUserId } from "./lib/auth";
+import { trimToolOutputs } from "./lib/toolOutput";
 import { isValidTimeZone } from "./lib/zones";
 import {
   MAX_PROMPT_CHARS,
@@ -99,7 +101,11 @@ export const thread = query({
   },
 });
 
-/** Messages plus live stream deltas, in the shape `useUIMessages` expects. */
+/**
+ * Messages plus live stream deltas, in the shape `useUIMessages` expects.
+ * Tool results are trimmed to what the UI shows: the whole page is sent again
+ * each time a step is saved.
+ */
 export const messages = query({
   args: {
     threadId: v.string(),
@@ -122,7 +128,14 @@ export const messages = query({
         streamArgs: args.streamArgs,
       }),
     ]);
-    return { ...paginated, streams };
+    return {
+      ...paginated,
+      page: paginated.page.map((message): UIMessage => ({ ...message, parts: trimToolOutputs(message.parts) })),
+      streams:
+        streams?.kind === "deltas"
+          ? { ...streams, deltas: streams.deltas.map((delta) => ({ ...delta, parts: trimToolOutputs(delta.parts) })) }
+          : streams,
+    };
   },
 });
 
