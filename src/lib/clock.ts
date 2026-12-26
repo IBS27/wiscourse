@@ -67,12 +67,20 @@ function subscribeClock(intervalMs: number, listener: () => void): () => void {
   };
 }
 
-/** Shared visibility-aware clock rounded to `intervalMs` (0 disables ticking). */
+const noopSubscribe = () => () => {};
+
+/**
+ * Shared visibility-aware clock rounded to `intervalMs`. Inactive callers (or
+ * `intervalMs` 0) get the current bucket without a timer or subscription: a
+ * snapshot that moved on every read (`Date.now()`) made React re-render in a
+ * loop, because it re-reads the snapshot after each commit.
+ */
 export function useSharedClock(intervalMs = 60_000, active = true): number {
-  const key = active ? intervalMs : 0;
+  const bucketMs = intervalMs > 0 ? intervalMs : 60_000;
+  const key = active && intervalMs > 0 ? intervalMs : 0;
   return useSyncExternalStore(
-    (onStoreChange) => (key > 0 ? subscribeClock(key, onStoreChange) : () => {}),
-    () => (key > 0 ? getClock(key).value : Date.now()),
+    key > 0 ? (onStoreChange) => subscribeClock(key, onStoreChange) : noopSubscribe,
+    () => (key > 0 ? getClock(key).value : Math.floor(Date.now() / bucketMs) * bucketMs),
     () => Date.now(),
   );
 }
