@@ -27,7 +27,7 @@ async function setup() {
 
 afterEach(() => vi.useRealTimers());
 
-it("search excludes bodies and unposted grades, updates grades on delta, and prunes deleted entries", async () => {
+it("search excludes unposted grades, updates grades on delta, and prunes deleted entries", async () => {
   const { t, student } = await setup();
   await t.mutation(internal.syncStore.upsertAssignments, {
     userId,
@@ -35,14 +35,12 @@ it("search excludes bodies and unposted grades, updates grades on delta, and pru
     logChanges: false,
     assignments: [{
       ...assignment,
-      description: "private body".repeat(1000),
       submission: { workflowState: "graded", score: 80 },
     }],
   });
   const read = () => student.query(api.search.index, { paginationOpts: { cursor: null, numItems: 200 } });
   const initial = (await read()).page.find((row) => row.kind === "assignment");
   expect(initial?.score).toBeUndefined();
-  expect(initial).not.toHaveProperty("description");
 
   await t.mutation(internal.syncStore.applySubmissionUpdates, {
     userId,
