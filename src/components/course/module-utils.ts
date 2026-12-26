@@ -1,6 +1,7 @@
 import { teachingRange } from "@/lib/course-structure";
 import type { LucideIcon } from "lucide-react";
 import type { Doc } from "../../../convex/_generated/dataModel";
+import type { TreeFile } from "../../../convex/files";
 import type { TodoItem } from "../../../convex/todos";
 import { extensionOf } from "./file-kinds";
 import { iconsDiffer, ROW_ICON } from "./overview-icons";
@@ -22,7 +23,7 @@ import { folderHref, pageHref, todoHref, todoKey, type TodoKind } from "@/lib/co
 export type ModuleDoc = Omit<Doc<"modules">, "_id" | "_creationTime" | "userId" | "syncedAt">;
 export type ModuleItemDoc = Omit<Doc<"moduleItems">, "_id" | "_creationTime" | "userId" | "courseCanvasId" | "syncedAt">;
 export type ModuleWithItems = ModuleDoc & { items: ModuleItemDoc[] };
-export type FileDoc = Doc<"files">;
+export type FileDoc = TreeFile;
 
 /** Share of datable modules above which the timeline is worth showing. */
 const TIMELINE_THRESHOLD = 0.6;
