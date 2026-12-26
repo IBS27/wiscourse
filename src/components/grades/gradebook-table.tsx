@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { GroupResult, RowResult, Summary } from "../../../convex/lib/grades";
 import type { WhatIf } from "./what-if";
@@ -15,6 +15,7 @@ import {
   rowStateLabel,
   scoreParts,
   weightLabel,
+  type RowState,
   type ScoreParts,
 } from "@/lib/grades-ui";
 import type { Seen } from "@/lib/seen";
@@ -62,6 +63,16 @@ export function GradebookTable({
   // Canvas only sends medians for some courses; an all-empty column is noise.
   const hasMedian = summary.groups.some((g) => g.rows.some((r) => r.row.median !== undefined));
   const row = cn(ROW, hasMedian ? COLS_MEDIAN : COLS_PLAIN);
+  // Both callbacks are new functions after every edit or seen mark. Rows get
+  // ones that never change and call the last rendered version, as an inline
+  // handler would.
+  const setScore = whatIf?.set;
+  const latest = useRef({ setScore, markSeen: seen.mark });
+  useLayoutEffect(() => {
+    latest.current = { setScore, markSeen: seen.mark };
+  }, [setScore, seen.mark]);
+  const setEdit = useCallback<WhatIf["set"]>((id, score) => latest.current.setScore?.(id, score), []);
+  const markSeen = useCallback<Seen["mark"]>((id, version) => latest.current.markSeen(id, version), []);
   return (
     <div role="table" aria-label="Grades">
       <div
@@ -93,7 +104,8 @@ export function GradebookTable({
           row={row}
           median={hasMedian}
           whatIf={whatIf}
-          seen={seen}
+          setEdit={setEdit}
+          markSeen={markSeen}
         />
       ))}
 
@@ -132,7 +144,8 @@ function GroupSection({
   row,
   median,
   whatIf,
-  seen,
+  setEdit,
+  markSeen,
 }: {
   group: GroupResult;
   first: boolean;
@@ -140,7 +153,8 @@ function GroupSection({
   row: string;
   median: boolean;
   whatIf?: WhatIf;
-  seen: Seen;
+  setEdit: WhatIf["set"];
+  markSeen: Seen["mark"];
 }) {
   const weight = weightLabel(group.weight);
   const drops = dropRuleLabel(group.group);
@@ -192,35 +206,98 @@ function GroupSection({
       {group.rows.map((result) => (
         <AssignmentRow
           key={result.row.canvasId}
-          result={result}
-          row={row}
+          {...rowCells(result, whatIf !== undefined)}
+          grid={row}
           median={median}
-          whatIf={whatIf}
-          seen={seen}
+          edit={whatIf?.edits.get(result.row.canvasId)}
+          version={whatIf?.version}
+          setEdit={whatIf === undefined ? undefined : setEdit}
+          markSeen={markSeen}
         />
       ))}
     </>
   );
 }
 
-const AssignmentRow = memo(function AssignmentRow({
-  result,
-  row: grid,
-  median,
-  whatIf,
-  seen,
-}: {
-  result: RowResult;
-  row: string;
-  median: boolean;
-  whatIf?: WhatIf;
-  seen: Seen;
-}) {
+/** Everything a row draws from its assignment, already worded. */
+interface RowCells {
+  canvasId: number;
+  name: string;
+  /** The version a click marks as seen; undefined until Canvas posts it. */
+  postedVersion: string | undefined;
+  due: string | undefined;
+  state: string | undefined;
+  stateTone: RowState["tone"] | undefined;
+  dropped: boolean;
+  counted: boolean;
+  /** The score cell's `ScoreParts`; Canvas's own score in what-if mode. */
+  scoreValue: string;
+  scoreOf: string | undefined;
+  scoreMuted: boolean;
+  percent: string;
+  medianScore: string | undefined;
+}
+
+function rowCells(result: RowResult, editing: boolean): RowCells {
   const row = result.row;
   const state = rowStateLabel(result);
-  const due = dueLabel(row);
+  const score = scoreParts(row, editing ? row.score : result.effectiveScore);
   const percent = rowPercent(row, result.effectiveScore);
-  const edited = whatIf !== undefined && whatIf.edits.has(row.canvasId);
+  return {
+    canvasId: row.canvasId,
+    name: row.name,
+    postedVersion: row.postedAt === undefined ? undefined : String(row.postedAt),
+    due: dueLabel(row),
+    state: state?.label,
+    stateTone: state?.tone,
+    dropped: result.dropped,
+    counted: result.counted,
+    scoreValue: score.value,
+    scoreOf: score.of,
+    scoreMuted: score.muted,
+    percent: percent === undefined ? "" : formatPercent(percent),
+    medianScore: row.median === undefined ? undefined : formatPoints(row.median),
+  };
+}
+
+/**
+ * Plain `memo`, no comparator: every prop is a string, number, boolean or
+ * stable function, so a row renders exactly when something it draws changes.
+ * Never pass it `RowResult`, `GradeRow` or `WhatIf`: those are new objects on
+ * every keystroke or sync, and would render every row again.
+ */
+const AssignmentRow = memo(function AssignmentRow({
+  canvasId,
+  name,
+  postedVersion,
+  due,
+  state,
+  stateTone,
+  dropped,
+  counted,
+  scoreValue,
+  scoreOf,
+  scoreMuted,
+  percent,
+  medianScore,
+  grid,
+  median,
+  edit,
+  version,
+  setEdit,
+  markSeen,
+}: RowCells & {
+  grid: string;
+  /** The table has a median column. */
+  median: boolean;
+  /** This row's own hypothetical score, if any. */
+  edit: number | undefined;
+  version: number | undefined;
+  /** Present only in what-if mode; the score cell becomes a field. */
+  setEdit: WhatIf["set"] | undefined;
+  markSeen: Seen["mark"];
+}) {
+  const score = { value: scoreValue, of: scoreOf, muted: scoreMuted };
 
   return (
     <div
@@ -229,7 +306,7 @@ const AssignmentRow = memo(function AssignmentRow({
       className={cn(
         grid,
         "border-b border-line py-[9px] text-[13px] transition-colors hover:bg-hover md:py-0",
-        whatIf === undefined ? "md:h-10" : "md:min-h-[46px] md:py-[6px]",
+        setEdit === undefined ? "md:h-10" : "md:min-h-[46px] md:py-[6px]",
       )}
     >
       <div
@@ -238,35 +315,35 @@ const AssignmentRow = memo(function AssignmentRow({
         className={cn(MOBILE_1, "flex min-w-0 items-center gap-2 max-md:flex-wrap max-md:gap-y-[2px]")}
       >
         <Link
-          to={todoHref("assignment", row.canvasId)}
+          to={todoHref("assignment", canvasId)}
           onClick={() => {
-            if (row.postedAt !== undefined) seen.mark(row.canvasId, String(row.postedAt));
+            if (postedVersion !== undefined) markSeen(canvasId, postedVersion);
           }}
           // A grade table has no unread state: every row is one regular weight.
           className="truncate text-[14px] text-ink no-underline hover:underline hover:underline-offset-4 max-md:basis-full"
         >
-          {row.name}
+          {name}
         </Link>
         {due !== undefined && (
           <span className="shrink-0 text-[12.5px] whitespace-nowrap text-ink-3 md:pl-1">{due}</span>
         )}
         {state !== undefined &&
-          (result.dropped ? (
+          (dropped ? (
             // A dropped score is decided, not wrong: a quiet pill, never a strike.
             <span className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-chip px-[7px] text-[12px] text-ink-3">
-              {state.label}
+              {state}
             </span>
           ) : (
             <span
               className={cn(
                 "shrink-0 text-[12px] font-medium",
-                state.tone === "red" ? "text-red" : "text-ink-3",
+                stateTone === "red" ? "text-red" : "text-ink-3",
               )}
             >
-              {state.label}
+              {state}
             </span>
           ))}
-        {edited && (
+        {edit !== undefined && (
           <>
             <span className="size-[5px] shrink-0 rounded-full bg-ink-2" aria-hidden />
             <span className="sr-only">edited</span>
@@ -281,12 +358,20 @@ const AssignmentRow = memo(function AssignmentRow({
           "tabular flex flex-col items-end justify-center gap-[1px] text-right whitespace-nowrap",
         )}
       >
-        {whatIf === undefined ? (
-          <span className={cn(result.dropped && "font-normal text-ink-3")}>
-            <Score parts={scoreParts(row, result.effectiveScore)} />
+        {setEdit === undefined ? (
+          <span className={cn(dropped && "font-normal text-ink-3")}>
+            <Score parts={score} />
           </span>
         ) : (
-          <WhatIfCell key={whatIf.version} result={result} whatIf={whatIf} />
+          <WhatIfCell
+            key={version}
+            canvasId={canvasId}
+            name={name}
+            counted={counted}
+            original={score}
+            edit={edit}
+            setEdit={setEdit}
+          />
         )}
       </div>
 
@@ -295,18 +380,18 @@ const AssignmentRow = memo(function AssignmentRow({
         className={cn(
           MOBILE_4,
           "tabular text-right text-xs text-ink-3 md:text-[13px]",
-          !result.dropped && "md:text-ink-2",
+          !dropped && "md:text-ink-2",
         )}
       >
-        {percent === undefined ? "" : formatPercent(percent)}
-        {row.median !== undefined && (
-          <span className="text-ink-3 md:hidden"> · med {formatPoints(row.median)}</span>
+        {percent}
+        {medianScore !== undefined && (
+          <span className="text-ink-3 md:hidden"> · med {medianScore}</span>
         )}
       </div>
 
       {median && (
         <div role="cell" className="tabular hidden text-right text-[12.5px] text-ink-3 md:block">
-          {row.median === undefined ? "" : formatPoints(row.median)}
+          {medianScore}
         </div>
       )}
     </div>
@@ -337,9 +422,22 @@ function parseScore(text: string): number | undefined {
 }
 
 /** A score cell in what-if mode: a field, plus what Canvas actually says. */
-function WhatIfCell({ result, whatIf }: { result: RowResult; whatIf: WhatIf }) {
-  const row = result.row;
-  const edit = whatIf.edits.get(row.canvasId);
+function WhatIfCell({
+  canvasId,
+  name,
+  counted,
+  original,
+  edit,
+  setEdit,
+}: {
+  canvasId: number;
+  name: string;
+  counted: boolean;
+  /** Canvas's own score. */
+  original: ScoreParts;
+  edit: number | undefined;
+  setEdit: WhatIf["set"];
+}) {
   // Controlled, and remounted by `key={whatIf.version}` when "Reset all"
   // clears everything — so a half-typed "9." survives its own round trip.
   const [draft, setDraft] = useState(() => (edit === undefined ? "" : String(edit)));
@@ -349,21 +447,20 @@ function WhatIfCell({ result, whatIf }: { result: RowResult; whatIf: WhatIf }) {
     setDraft(text);
     // Anything we cannot read is not a hypothetical: the row falls back to
     // Canvas rather than keeping a stale number the student can no longer see.
-    whatIf.set(row.canvasId, parseScore(text));
+    setEdit(canvasId, parseScore(text));
   };
 
-  const original = scoreParts(row, row.score);
   return (
     <>
       <span className="flex items-center gap-1">
         <input
           type="text"
           inputMode="decimal"
-          aria-label={`What-if score for ${row.name}`}
+          aria-label={`What-if score for ${name}`}
           aria-invalid={invalid || undefined}
           value={draft}
-          disabled={!result.counted}
-          placeholder={result.counted ? "try a score" : original.value}
+          disabled={!counted}
+          placeholder={counted ? "try a score" : original.value}
           onChange={(event) => commit(event.target.value)}
           className={cn(
             "tabular h-7 w-[84px] shrink-0 rounded-md border bg-surface px-2 transition-colors text-right text-[13px] font-medium text-ink outline-none placeholder:text-[12px] placeholder:font-normal placeholder:text-ink-3 focus:ring-[3px] disabled:border-line disabled:bg-transparent disabled:opacity-60",
