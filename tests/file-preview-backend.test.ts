@@ -5,7 +5,8 @@ import { api, internal } from "../convex/_generated/api";
 import type { Doc } from "../convex/_generated/dataModel";
 import type { ActionCtx } from "../convex/_generated/server";
 
-const mock = vi.hoisted(() => ({ get: vi.fn(), sessions: vi.fn() }));
+const mock = vi.hoisted(() => ({ get: vi.fn(), sessions: vi.fn(), readPdf: vi.fn() }));
+vi.mock("../convex/lib/coursePdf", () => ({ readCoursePdf: mock.readPdf }));
 vi.mock("../convex/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../convex/credentials")>()),
   getCanvasClient: async (ctx: ActionCtx, userId: string) => {
@@ -23,6 +24,7 @@ afterEach(() => {
   vi.useRealTimers();
   mock.get.mockReset();
   mock.sessions.mockReset();
+  mock.readPdf.mockReset();
 });
 
 type Convex = ReturnType<typeof convexTest>;
@@ -132,4 +134,25 @@ it("replaces older versions, deduplicates concurrent stores, and evicts expired 
   await t.mutation(internal.pdfCache.evict, {});
   expect(await entries(t)).toHaveLength(0);
   expect(await blobs(t)).toHaveLength(0);
+});
+
+it("parses a staff PDF once per file version, and retries one it could not read", async () => {
+  const t = convexTest(schema, modules);
+  await addUser(t, "student", { displayName: "Course Info.pdf" });
+  const staffText = () => t.action(internal.filePreview.staffText, { userId: "student", courseCanvasId: 1 });
+
+  mock.readPdf.mockRejectedValueOnce(new Error("unreadable"));
+  expect(await staffText()).toBe("");
+  mock.readPdf.mockResolvedValue({ text: "Instructor: Ada Lovelace", pages: 1 });
+  expect(await staffText()).toBe("Instructor: Ada Lovelace");
+  expect(await staffText()).toBe("Instructor: Ada Lovelace");
+  expect(mock.readPdf).toHaveBeenCalledTimes(2);
+
+  await t.run(async (ctx) => {
+    const file = (await ctx.db.query("files").first())!;
+    await ctx.db.patch(file._id, { updatedAt: 2000 });
+  });
+  mock.readPdf.mockResolvedValue({ text: "Instructor: Grace Hopper", pages: 1 });
+  expect(await staffText()).toBe("Instructor: Grace Hopper");
+  expect(mock.readPdf).toHaveBeenCalledTimes(3);
 });
