@@ -53,7 +53,7 @@ import {
   type CanvasUploadSlot,
 } from "./canvas/client";
 import { toMillis, type CanvasSubmission } from "./canvas/types";
-import { outboxErrorKind, submissionFields } from "./schema";
+import { outboxErrorKind, submissionFields } from "./lib/fields";
 import { mapSubmission } from "./sync";
 import { applySubmissionUpdate, claimCanvasLease, releaseCanvasLease } from "./syncStore";
 import {

@@ -17,7 +17,7 @@ export function useActivityHeartbeat() {
     // Input, a return to the tab, and a reconnect all count as use. One gap
     // covers them all: the backend's active window outlasts it, so a return
     // after the window lapsed always beats, and the backend then probes Canvas
-    // on its next tick.
+    // at once.
     const send = () => {
       const now = Date.now();
       if (document.visibilityState !== "visible" || !navigator.onLine || now - last.current < HEARTBEAT_MS) return;

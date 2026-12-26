@@ -6,7 +6,6 @@ import {
   type ActionCtx,
   type QueryCtx,
 } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserId } from "./lib/auth";
 import { getCanvasClient, type CredentialIdentity } from "./credentials";
@@ -15,20 +14,42 @@ import type { CanvasFile } from "./canvas/types";
 import { toMillis } from "./canvas/types";
 import { DAY_MS } from "./lib/time";
 
-interface FileTree {
-  folders: Doc<"folders">[];
-  files: Doc<"files">[];
-}
+// Only what the client reads: the response is also stored in a size-capped
+// browser snapshot.
+const treeFolder = v.object({
+  canvasId: v.number(),
+  parentFolderCanvasId: v.optional(v.number()),
+  name: v.string(),
+});
+export type TreeFolder = Infer<typeof treeFolder>;
+
+const treeFile = v.object({
+  canvasId: v.number(),
+  folderCanvasId: v.optional(v.number()),
+  displayName: v.string(),
+  filename: v.string(),
+  contentType: v.string(),
+  size: v.number(),
+  updatedAt: v.optional(v.number()),
+  modifiedAt: v.optional(v.number()),
+  lockedForUser: v.optional(v.boolean()),
+  hidden: v.optional(v.boolean()),
+  // The last-resort date for files Canvas sends without one.
+  _creationTime: v.number(),
+});
+export type TreeFile = Infer<typeof treeFile>;
 
 /**
  * Everything the Files tab needs, as two flat arrays. The nesting is a
  * presentation concern (folders link to parents by `parentFolderCanvasId`,
  * files by `folderCanvasId`), so the UI builds the tree and we avoid a
- * recursive read here.
+ * recursive read here. Hidden files are included because deep links resolve
+ * them; the UI leaves them out of listings.
  */
 export const tree = query({
   args: { courseCanvasId: v.number() },
-  handler: async (ctx, args): Promise<FileTree> => {
+  returns: v.object({ folders: v.array(treeFolder), files: v.array(treeFile) }),
+  handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return { folders: [], files: [] };
     const [folders, files] = await Promise.all([
@@ -50,8 +71,28 @@ export const tree = query({
         .collect(),
     ]);
     return {
-      folders: folders.sort((a, b) => a.fullName.localeCompare(b.fullName)),
-      files: files.sort((a, b) => a.displayName.localeCompare(b.displayName)),
+      folders: folders
+        .sort((a, b) => a.fullName.localeCompare(b.fullName))
+        .map((f) => ({
+          canvasId: f.canvasId,
+          parentFolderCanvasId: f.parentFolderCanvasId,
+          name: f.name,
+        })),
+      files: files
+        .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        .map((f) => ({
+          canvasId: f.canvasId,
+          folderCanvasId: f.folderCanvasId,
+          displayName: f.displayName,
+          filename: f.filename,
+          contentType: f.contentType,
+          size: f.size,
+          updatedAt: f.updatedAt,
+          modifiedAt: f.modifiedAt,
+          lockedForUser: f.lockedForUser,
+          hidden: f.hidden,
+          _creationTime: f._creationTime,
+        })),
     };
   },
 });

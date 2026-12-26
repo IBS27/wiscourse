@@ -13,7 +13,7 @@ import { z } from "zod";
 import { ConvexError } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
-import { COURSE_COLORS, MEETING_KINDS } from "./schema";
+import { COURSE_COLORS, MEETING_KINDS } from "./lib/fields";
 import type { DraftOp } from "./assistantChanges";
 import { ASSISTANT_MODEL } from "./lib/assistant";
 import { CAMPUS_TIME_ZONE, isValidTimeZone } from "./lib/zones";
@@ -365,6 +365,7 @@ export const respond = internalAction({
   handler: async (ctx, args) => {
     const { threadId, userId } = args;
     let error: string | undefined;
+    let replied = false;
     try {
       if (!process.env.OPENAI_API_KEY) throw new Error("Ask isn't set up on this server yet.");
       if (await ctx.runQuery(internal.assistant.stopRequested, { threadId })) return null;
@@ -397,7 +398,10 @@ export const respond = internalAction({
             return undefined;
           },
         },
-        { saveStreamDeltas: { chunking: "word", throttleMs: 80 } },
+        // Every flushed delta is a mutation that re-runs the stream
+        // subscription. 250 ms (the component default) is about four writes
+        // a second instead of twelve; useSmoothText evens out the reveal.
+        { saveStreamDeltas: { chunking: "word", throttleMs: 250 } },
       );
       // Stream errors surface here (the component already failed the message);
       // a stop the student asked for is not an error.
@@ -408,7 +412,7 @@ export const respond = internalAction({
       } catch (streamError) {
         if (!(await stopped())) throw streamError;
       }
-      if (args.titleFrom !== undefined) await nameThread(ctx, userId, threadId, args.titleFrom);
+      replied = true;
     } catch (caught) {
       console.error("Ask reply failed", caught);
       error = errorText(caught).startsWith("Ask isn't set up")
@@ -417,6 +421,9 @@ export const respond = internalAction({
     } finally {
       await ctx.runMutation(internal.assistant.finishTurn, { threadId, turn: args.turn, error });
     }
+    // After the turn has ended: naming is another model call, and the student
+    // can already write the next message.
+    if (replied && args.titleFrom !== undefined) await nameThread(ctx, userId, threadId, args.titleFrom);
     return null;
   },
 });

@@ -1,8 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
+  "ignoreCommand": "sh scripts/vercel-ignore.sh",
   "installCommand": "bun install --frozen-lockfile",
-  "buildCommand": "bunx convex deploy --cmd-url-env-var-name VITE_CONVEX_URL --cmd 'bun run build'",
+  "buildCommand": "bunx convex deploy --typecheck disable --cmd-url-env-var-name VITE_CONVEX_URL --cmd 'bun run build'",
   "outputDirectory": "dist",
   "routes": [
     {

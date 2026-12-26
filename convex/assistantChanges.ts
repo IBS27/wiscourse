@@ -24,7 +24,7 @@ import {
   meetingFields,
   taskSet,
   type taskState,
-} from "./schema";
+} from "./lib/fields";
 import { requireUserId } from "./lib/auth";
 import { requireCourse, requireThread, threadOf } from "./lib/assistant";
 import { assertDayKey } from "./lib/assistantTime";

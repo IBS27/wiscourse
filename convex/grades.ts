@@ -14,7 +14,7 @@
 import { v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
-import { gradingSchemeEntry } from "./schema";
+import { gradingSchemeEntry } from "./lib/fields";
 import { requireUserId } from "./lib/auth";
 import { compactListsEnabled } from "./lib/listSummaries";
 import { latestPosted, summarize, type GradeCourse, type GradeGroup, type GradeRow, type Gradebook } from "./lib/grades";

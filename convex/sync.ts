@@ -86,6 +86,14 @@ export const syncPool = new Workpool(components.syncWorkpool, {
   defaultRetryBehavior: { maxAttempts: 3, initialBackoffMs: 2000, base: 2 },
 });
 
+/**
+ * Retries for the nightly sync, which nobody is waiting on. With the pool's
+ * 2 s backoff, all three attempts of the 2026-09-14 run repeated the full
+ * sync inside one ten-minute slow spell and failed. Waiting about 5 and then
+ * 15 minutes lets a slow deployment recover before the work is repeated.
+ */
+export const NIGHTLY_RETRY = { maxAttempts: 3, initialBackoffMs: 5 * 60_000, base: 3 };
+
 // ---------------------------------------------------------------------------
 // Dispatch
 
@@ -93,15 +101,25 @@ export const syncPool = new Workpool(components.syncWorkpool, {
 const TRIPWIRE_BATCH = 100;
 
 export const dispatchTripwire = internalMutation({
-  args: {},
+  // `userId` limits the run to that user's row: a heartbeat's off-cycle kick
+  // must not probe everyone else who happens to be due between cron ticks.
+  args: { userId: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { userId }) => {
     if (process.env.WISCOURSE_BACKGROUND_SYNC === "false") return null;
     const now = Date.now();
-    const due = await ctx.db
-      .query("syncSchedule")
-      .withIndex("by_dueAt", (q) => q.lte("dueAt", now))
-      .take(TRIPWIRE_BATCH);
+    const due =
+      userId === undefined
+        ? await ctx.db
+            .query("syncSchedule")
+            .withIndex("by_dueAt", (q) => q.lte("dueAt", now))
+            .take(TRIPWIRE_BATCH)
+        : (
+            await ctx.db
+              .query("syncSchedule")
+              .withIndex("by_user", (q) => q.eq("userId", userId))
+              .collect()
+          ).filter((row) => row.dueAt <= now);
     const credentials = await Promise.all(
       due.map((row) =>
         ctx.db
@@ -151,7 +169,7 @@ export const dispatchFullSync = internalMutation({
         await ensureSyncSchedule(ctx, credential.userId, { dueAt });
         await syncPool.enqueueAction(ctx, internal.sync.fullSyncUser, {
           userId: credential.userId,
-        });
+        }, { retry: NIGHTLY_RETRY });
       }),
     );
     if (!batch.isDone) {

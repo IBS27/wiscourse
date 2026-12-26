@@ -7,6 +7,7 @@ import { CountBadge, Dot, Kbd } from "./bits";
 import { NAV, useNavCounts } from "./nav";
 import { ProfileMenu } from "./profile-menu";
 import { useWarmQuery } from "@/lib/convex-query";
+import { needsFactsQuery, needsFrontQuery } from "@/lib/course-queries";
 import { courseColorVar, courseLabel, courseStyle, courseTitle, useCourses } from "@/lib/hooks";
 import { openSearch } from "@/lib/search-context";
 import { cn } from "@/lib/utils";
@@ -105,9 +106,9 @@ function CourseLink({ course: c }: { course: Course }) {
   const warm = useWarmQuery();
   const warmCourse = () => {
     warm(api.courses.hub, { canvasId: c.canvasId });
-    warm(api.courses.facts, { canvasId: c.canvasId });
+    if (needsFactsQuery(c)) warm(api.courses.facts, { canvasId: c.canvasId });
     warm(api.modules.listByCourse, { courseCanvasId: c.canvasId });
-    warm(api.pages.front, { courseCanvasId: c.canvasId });
+    if (needsFrontQuery(c)) warm(api.pages.front, { courseCanvasId: c.canvasId });
     warm(api.courseInterpretations.get, { courseCanvasId: c.canvasId });
     warm(api.grades.summary, { courseCanvasId: c.canvasId });
   };

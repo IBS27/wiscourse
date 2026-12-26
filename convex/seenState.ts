@@ -11,7 +11,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
-import { entityKind } from "./schema";
+import { entityKind } from "./lib/fields";
 import { requireUserId } from "./lib/auth";
 import { syncInboxSeenEntries } from "./lib/projections";
 

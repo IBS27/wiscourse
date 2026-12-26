@@ -1,5 +1,5 @@
 import { useTodoList } from "@/lib/list-queries";
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@/lib/convex-query";
 import { api } from "../../../convex/_generated/api";
 import type { TodoItem } from "../../../convex/todos";
@@ -18,7 +18,8 @@ export interface ModuleRowContext {
   isSeen: (item: ModuleItemDoc) => boolean;
   /** Still loading; nothing should claim a progress count yet. */
   seenLoading: boolean;
-  open: (item: ModuleItemDoc) => void;
+  /** Marks an item seen. The same function for as long as the tab is open. */
+  open: (itemCanvasId: number) => void;
 }
 
 // Both queries are ones another surface already subscribes to, so the tab
@@ -66,7 +67,13 @@ export function useModuleRowContext(courseId: string): ModuleRowContext {
       item.completionRequirement?.completed === true || seen.has(item.canvasId),
     [seen],
   );
-  const open = useCallback((item: ModuleItemDoc) => seen.mark(item.canvasId), [seen]);
+  // `seen.mark` is a new function after every seen mark; rows get one that
+  // never changes and calls the current one.
+  const latestMark = useRef(seen.mark);
+  useLayoutEffect(() => {
+    latestMark.current = seen.mark;
+  }, [seen.mark]);
+  const open = useCallback((itemCanvasId: number) => latestMark.current(itemCanvasId), []);
 
   return { courseId, canvasId, files, status, isSeen, seenLoading: seen.loading, open };
 }

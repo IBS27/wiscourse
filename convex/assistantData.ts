@@ -397,10 +397,23 @@ export const course = internalQuery({
         };
       }
       case "pages": {
-        const pages = await ctx.db
-          .query("pages")
+        const hubMeta = await ctx.db
+          .query("courseHubMeta")
           .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
-          .collect();
+          .unique();
+        // Summaries carry no HTML; sort them back into page creation order.
+        const pages =
+          hubMeta?.pageSummariesReady === true
+            ? (
+                await ctx.db
+                  .query("pageSummaries")
+                  .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+                  .collect()
+              ).sort((a, b) => a.sourceCreatedAt - b.sourceCreatedAt)
+            : await ctx.db
+                .query("pages")
+                .withIndex("by_user_course", (q) => q.eq("userId", userId).eq("courseCanvasId", cid))
+                .collect();
         return {
           course: c.name,
           pages: pages
@@ -541,32 +554,58 @@ export const read = internalQuery({
   },
 });
 
-/** Posted grades only. Without a course: one line per active course. */
+/**
+ * Posted grades only. Without a course: one line per active course.
+ *
+ * Counts and rows come from the per-course grade projections that
+ * `grades.index` / `grades.course` already read (rebuilt in the same
+ * transaction as every assignment, group and course write), so this does not
+ * scan a course's assignments. A course with no projection yet falls back to
+ * assembling the gradebook from source rows, as those queries do. Course-level
+ * fields (totals, `hideFinalGrades`, weighting) always come from the course
+ * row read here.
+ */
 export const grades = internalQuery({
   args: { userId: v.string(), courseCanvasId: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const courses = await coursesOf(ctx, args.userId);
+    const overview = args.courseCanvasId === undefined;
     const targets = args.courseCanvasId === undefined
       ? courses.current
       : [await courseOf(ctx, args.userId, args.courseCanvasId)];
     const out = await Promise.all(
       targets.map(async (c) => {
-        const book = await buildGradebook(ctx, args.userId, c, courses.prefBy.get(c.canvasId), courses.compact);
-        const rows = book.groups.flatMap((g) => g.assignments.map((a) => ({ ...a, group: g.name })));
-        const graded = rows.filter((r) => r.postedAt !== undefined);
-        const total = book.course.hideFinalGrades
+        const total = c.hideFinalGrades === true
           ? "hidden by instructor"
-          : book.course.currentGrade ?? (book.course.currentScore === undefined ? undefined : `${book.course.currentScore}%`);
-        if (args.courseCanvasId === undefined) {
-          return { courseId: c.canvasId, course: courses.label(c), current: total, graded: graded.length, total: rows.length, href: href.grades(c.canvasId) };
+          : c.currentGrade ?? (c.currentScore === undefined ? undefined : `${c.currentScore}%`);
+        const fallback = () => buildGradebook(ctx, args.userId, c, courses.prefBy.get(c.canvasId), courses.compact);
+        if (overview) {
+          const summary = await ctx.db
+            .query("courseGradeSummaries")
+            .withIndex("by_user_course", (q) => q.eq("userId", args.userId).eq("courseCanvasId", c.canvasId))
+            .unique();
+          let graded = summary?.gradedCount;
+          let count = summary?.assignmentCount;
+          if (summary === null) {
+            const rows = (await fallback()).groups.flatMap((g) => g.assignments);
+            graded = rows.filter((r) => r.postedAt !== undefined).length;
+            count = rows.length;
+          }
+          return { courseId: c.canvasId, course: courses.label(c), current: total, graded, total: count, href: href.grades(c.canvasId) };
         }
+        const cached = await ctx.db
+          .query("courseGradebooks")
+          .withIndex("by_user_course", (q) => q.eq("userId", args.userId).eq("courseCanvasId", c.canvasId))
+          .unique();
+        const groups = cached !== null ? cached.book.groups : (await fallback()).groups;
+        const rows = groups.flatMap((g) => g.assignments.map((a) => ({ ...a, group: g.name })));
         return {
           courseId: c.canvasId,
           course: courses.label(c),
           current: total,
           href: href.grades(c.canvasId),
-          weights: book.course.applyAssignmentGroupWeights
-            ? book.groups.map((g) => `${g.name}: ${g.groupWeight ?? 0}%${g.dropLowest ? `, drop lowest ${g.dropLowest}` : ""}`)
+          weights: c.applyAssignmentGroupWeights
+            ? groups.map((g) => `${g.name}: ${g.groupWeight ?? 0}%${g.dropLowest ? `, drop lowest ${g.dropLowest}` : ""}`)
             : undefined,
           assignments: rows.map((r) => ({
             title: r.name,

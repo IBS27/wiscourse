@@ -5,6 +5,7 @@ import { createThread } from "@convex-dev/agent";
 import schema from "../convex/schema";
 import { api, components, internal } from "../convex/_generated/api";
 import { DAILY_TOKEN_LIMIT, usageDay } from "../convex/lib/assistant";
+import { syncPageSummary } from "../convex/lib/projections";
 
 const modules = import.meta.glob("../convex/**/*.{ts,js}");
 const userId = "student";
@@ -129,4 +130,53 @@ it("blocks concurrent sends while replying and enforces the daily token limit", 
   await expect(student.mutation(api.assistant.send, { threadId: id, prompt: "And next week?" })).rejects.toThrow(/still replying/);
   await t.run((ctx) => ctx.db.insert("assistantUsage", { userId, day: usageDay(Date.now()), tokens: DAILY_TOKEN_LIMIT }));
   await expect(student.mutation(api.assistant.send, { prompt: "Hi" })).rejects.toThrow(/today's Ask limit/);
+});
+
+it("lists pages from summaries in creation order without reading page bodies", async () => {
+  const { t } = await setup();
+  const page = { userId, courseCanvasId: 1, syncedAt: 0, isFrontPage: false, published: true, htmlUrl: "/page" };
+  const hubMetaId = await t.run(async (ctx) => {
+    const ids = [];
+    for (const row of [
+      { canvasId: 1, url: "week-2", title: "Week 2" },
+      { canvasId: 2, url: "home", title: "Home", isFrontPage: true },
+      { canvasId: 3, url: "draft", title: "Draft", published: false },
+      { canvasId: 4, url: "locked", title: "Locked", lockedForUser: true },
+      { canvasId: 5, url: "gone", title: "Gone", contentUnavailable: true },
+      { canvasId: 6, url: "week-1", title: "Week 1", lockedForUser: false },
+    ]) {
+      ids.push(await ctx.db.insert("pages", { ...page, ...row, body: "<p>Short</p>" }));
+    }
+    for (const id of ids.reverse()) await syncPageSummary(ctx, (await ctx.db.get(id))!);
+    return await ctx.db.insert("courseHubMeta", { userId, courseCanvasId: 1, active: true, recentFiles: [] });
+  });
+  const read = () =>
+    t.query(async (ctx) => {
+      const result = await ctx.runQuery(internal.assistantData.course, {
+        userId, timeZone: CHICAGO, courseCanvasId: 1, part: "pages",
+      });
+      return { result, bytes: (await ctx.meta.getTransactionMetrics()).bytesRead.used };
+    });
+
+  const fallback = await read();
+  expect(fallback.result).toEqual({
+    course: "Operating Systems",
+    pages: [
+      { slug: "week-2", title: "Week 2" },
+      { slug: "home", title: "Home", front: true },
+      { slug: "gone", title: "Gone" },
+      { slug: "week-1", title: "Week 1" },
+    ],
+  });
+
+  await t.run((ctx) => ctx.db.patch(hubMetaId, { pageSummariesReady: true }));
+  const ready = await read();
+  expect(ready.result).toEqual(fallback.result);
+
+  await t.run(async (ctx) => {
+    for (const row of await ctx.db.query("pages").collect()) {
+      await ctx.db.patch(row._id, { body: "x".repeat(20_000) });
+    }
+  });
+  expect(await read()).toEqual(ready);
 });

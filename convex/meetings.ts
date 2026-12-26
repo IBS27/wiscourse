@@ -4,7 +4,7 @@
 import { v, type ObjectType } from "convex/values";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { meetingFields } from "./schema";
+import { meetingFields } from "./lib/fields";
 import { requireUserId } from "./lib/auth";
 import { bumpIcsRevision } from "./lib/projections";
 
