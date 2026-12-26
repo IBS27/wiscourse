@@ -22,8 +22,11 @@ export interface Seen {
 
 // One subscription per kind, shared by every component on the page: Convex
 // dedupes identical queries, so a list, its tab dot and ⌘K read the same rows.
-export function useSeen(kind: SeenKind): Seen {
-  const rows = useQuery(api.seenState.list, { kind });
+//
+// `enabled: false` opens no subscription: nothing reads as unseen or as
+// loading, and `seenAt` knows nothing.
+export function useSeen(kind: SeenKind, { enabled = true }: { enabled?: boolean } = {}): Seen {
+  const rows = useQuery(api.seenState.list, enabled ? { kind } : "skip");
   const markSeen = useMutation(api.seenState.markSeen);
 
   const byId = useMemo(() => {
@@ -54,9 +57,9 @@ export function useSeen(kind: SeenKind): Seen {
   return useMemo(
     () =>
       rows === undefined
-        ? { loading: true, has: () => true, seenAt: () => undefined, mark }
+        ? { loading: enabled, has: () => true, seenAt: () => undefined, mark }
         : { loading: false, has, seenAt, mark },
-    [rows, has, seenAt, mark],
+    [enabled, rows, has, seenAt, mark],
   );
 }
 

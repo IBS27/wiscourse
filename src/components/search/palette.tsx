@@ -90,12 +90,17 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
     scope === undefined ? "skip" : { courseCanvasId: scope },
   );
 
-  const seen: Partial<Record<SearchKind, Seen>> = {
-    assignment: useSeen("assignment"),
-    page: useSeen("page"),
-    file: useSeen("file"),
-    announcement: useSeen("discussion"),
+  // "Viewed" is only shown in the preview pane, so only then are the seen
+  // lists subscribed to. They can still be loading when the pane first
+  // appears; until then a kind counts as untracked rather than "Never".
+  const previewing = scope !== undefined && !mobile;
+  const seenLists: Partial<Record<SearchKind, Seen>> = {
+    assignment: useSeen("assignment", { enabled: previewing }),
+    page: useSeen("page", { enabled: previewing }),
+    file: useSeen("file", { enabled: previewing }),
+    announcement: useSeen("discussion", { enabled: previewing }),
   };
+  const seen = previewing ? seenLists : {};
 
   const [query, setQuery] = useState("");
   const [rawFilter, setRawFilter] = useState<TypeFilter>("all");
@@ -555,12 +560,12 @@ export function Palette({ mobile, scope, index, recents, onScope, onClose }: Pal
           )}
         </div>
 
-        {scope !== undefined && !mobile && (
+        {previewing && (
           <PreviewPane
             item={previewItem}
             moduleName={previewModule?.name}
             nextTitle={previewModule?.next}
-            seenTracked={previewItem !== undefined && seen[previewItem.kind] !== undefined}
+            seenTracked={previewItem !== undefined && seen[previewItem.kind]?.loading === false}
             seenAt={
               previewItem === undefined
                 ? undefined
