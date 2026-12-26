@@ -8,6 +8,19 @@ into Convex in the background; the UI reads only from Convex. Full context:
 
 - `bun run typecheck` — TypeScript (app + convex/)
 - `bun run lint` — ESLint
+- `bun run test` — Vitest; `bun run test tests/zones.test.ts` runs one file
+
+## Shared machine
+
+Several agents work on this repo at once on one computer.
+
+- While iterating, run only the test files that cover your change. Run
+  typecheck, lint and the full test suite once per batch of edits, and always
+  before you push. Do not rerun them for a commit that changes no code.
+- Run one of typecheck, lint, test or build at a time. Ask subagents to run
+  only their own test files; the parent runs the full checks once.
+- Make a batch of UI edits before each screenshot pass, and reuse one dev
+  server and one browser. Stop both when you finish.
 
 ## Stack
 
