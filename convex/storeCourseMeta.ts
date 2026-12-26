@@ -8,7 +8,9 @@
 
 import { v, type Infer } from "convex/values";
 import { internalMutation } from "./_generated/server";
-import { upsertByCanvasId } from "./lib/upsert";
+import type { Doc } from "./_generated/dataModel";
+import { sameValue } from "./lib/equality";
+import { upsertByCanvasId, type UpsertRow } from "./lib/upsert";
 import {
   bumpIcsRevision,
   rebuildCourseGrades,
@@ -149,6 +151,33 @@ export const upsertQuizzes = internalMutation({
   },
 });
 
+// Canvas moves these whenever any classmate replies. They are stored and
+// served by discussions.ts, but no snapshot or calendar feed reads them, so a
+// change confined to them must not rebuild projections or bump the ICS
+// revision. A deny-list on purpose: any field added later counts as material.
+const REPLY_ONLY_FIELDS: ReadonlySet<string> = new Set(["unreadCount", "readState", "lastReplyAt"]);
+
+/** Records, per upsert, whether any written row changed beyond its reply counters. */
+function materialChangeTracker() {
+  const state = { material: false };
+  const beforeWrite = async (existing: Doc<"discussions"> | null, next: UpsertRow<"discussions">) => {
+    if (state.material) return;
+    if (existing === null) {
+      state.material = true;
+      return;
+    }
+    const before = existing as Record<string, unknown>;
+    const after = next as Record<string, unknown>;
+    for (const key in after) {
+      if (!REPLY_ONLY_FIELDS.has(key) && !sameValue(before[key], after[key])) {
+        state.material = true;
+        return;
+      }
+    }
+  };
+  return { state, beforeWrite };
+}
+
 export const upsertDiscussions = internalMutation({
   args: {
     userId: v.string(),
@@ -162,11 +191,12 @@ export const upsertDiscussions = internalMutation({
   handler: async (ctx, args) => {
     const courseCanvasId = args.pruneCourseCanvasId;
     if (courseCanvasId !== undefined) {
-      const res = await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions, undefined, {
+      const tracker = materialChangeTracker();
+      const res = await upsertByCanvasId(ctx, "discussions", args.userId, args.discussions, tracker.beforeWrite, {
         courseCanvasId,
         pruneNonAnnouncements: true,
       });
-      if (res.changedCount > 0 || res.deleted.length > 0) {
+      if (tracker.state.material || res.deleted.length > 0) {
         await Promise.all([
           rebuildCourseInboxSnapshot(ctx, args.userId, courseCanvasId),
           rebuildCourseTodoSnapshot(ctx, args.userId, courseCanvasId),
@@ -185,10 +215,11 @@ export const upsertDiscussions = internalMutation({
     }
     const dirtyCourses: number[] = [];
     for (const [cid, rows] of byCourse) {
-      const res = await upsertByCanvasId(ctx, "discussions", args.userId, rows, undefined, {
+      const tracker = materialChangeTracker();
+      const res = await upsertByCanvasId(ctx, "discussions", args.userId, rows, tracker.beforeWrite, {
         courseCanvasId: cid,
       });
-      if (res.changedCount > 0 || res.deleted.length > 0) dirtyCourses.push(cid);
+      if (tracker.state.material || res.deleted.length > 0) dirtyCourses.push(cid);
     }
     if (dirtyCourses.length > 0) {
       await Promise.all([
