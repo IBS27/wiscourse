@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo } from "react";
-import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
 import type { Infer } from "convex/values";
 import { api } from "../../convex/_generated/api";
 import type { entityKind } from "../../convex/lib/fields";
 import { DAY_MS } from "./dates";
+import { useMarkSeen } from "./optimistic-seen";
 
 export type SeenKind = Infer<typeof entityKind>;
 
@@ -27,7 +27,7 @@ export interface Seen {
 // loading, and `seenAt` knows nothing.
 export function useSeen(kind: SeenKind, { enabled = true }: { enabled?: boolean } = {}): Seen {
   const rows = useQuery(api.seenState.list, enabled ? { kind } : "skip");
-  const markSeen = useMutation(api.seenState.markSeen);
+  const markSeen = useMarkSeen();
 
   const byId = useMemo(() => {
     const map = new Map<number, { seenAt: number; seenVersion?: string }>();
@@ -69,7 +69,7 @@ export function useMarkSeenOnMount(
   canvasId: number | undefined,
   version?: string,
 ): void {
-  const markSeen = useMutation(api.seenState.markSeen);
+  const markSeen = useMarkSeen();
   useEffect(() => {
     if (canvasId === undefined || !Number.isFinite(canvasId)) return;
     void markSeen({ kind, canvasId, seenVersion: version });

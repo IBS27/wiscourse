@@ -8,7 +8,6 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
 import { useQuery } from "@/lib/convex-query";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -20,6 +19,7 @@ import { MeetingsEditor } from "@/components/calendar/meetings-editor";
 import { dayLetters, minuteRange } from "@/lib/calendar";
 import { announcementsHref, todoHref } from "@/lib/course-routes";
 import { formatAgo } from "@/lib/dates";
+import { useMarkManySeen, useMarkSeen } from "@/lib/optimistic-seen";
 import { coverageLabel, DASH, formatPercent } from "@/lib/grades-ui";
 import { Letter, Meter } from "@/components/grades/bits";
 import { letterFor, schemeFor } from "../../../convex/lib/grades";
@@ -47,8 +47,8 @@ export function OverviewRail({
   feed: FeedItem[] | undefined;
   now: number;
 }) {
-  const markSeen = useMutation(api.seenState.markSeen);
-  const markManySeen = useMutation(api.seenState.markManySeen);
+  const markSeen = useMarkSeen();
+  const markManySeen = useMarkManySeen();
   const items = (feed ?? []).filter((f) => f.courseCanvasId === canvasId);
   const unseen = items.filter((f) => !f.seen);
 

@@ -1,9 +1,7 @@
 import { useInboxFeed, useTodoList } from "@/lib/list-queries";
 import { useMemo, useState, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
 import { ChevronDown, ChevronRight, Megaphone, Plus } from "lucide-react";
-import { api } from "../../convex/_generated/api";
 import type { TodoItem } from "../../convex/todos";
 import { Button } from "@/components/ui/button";
 import { Kbd, SectionCount } from "@/components/app/bits";
@@ -15,6 +13,7 @@ import { AgendaItem } from "@/components/agenda/agenda-item";
 import { WeekStrip } from "@/components/agenda/week-strip";
 import { FeedCard, NewRail } from "@/components/agenda/new-rail";
 import { groupFeed } from "@/lib/feed";
+import { useMarkAllSeen } from "@/lib/optimistic-seen";
 import { FirstSyncCard } from "@/components/agenda/first-sync";
 import { buildAgenda, agendaDay, isDone, type Bucket } from "@/lib/agenda";
 import { dayKeyOf, formatDay, formatDayLong, formatDayMedium } from "@/lib/dates";
@@ -255,7 +254,7 @@ function Section({
 
 function MobileNew({ todayKey, now }: { todayKey: string; now: number }) {
   const feed = useInboxFeed();
-  const markAll = useMutation(api.inbox.markAllSeen);
+  const markAll = useMarkAllSeen();
   const [open, setOpen] = useState(false);
   const unseen = feed?.filter((f) => !f.seen) ?? [];
   if (!feed || unseen.length === 0) return null;
